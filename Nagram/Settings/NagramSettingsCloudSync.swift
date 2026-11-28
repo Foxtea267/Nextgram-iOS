@@ -176,6 +176,7 @@ enum NagramSettingsSyncKeys {
         "nagram.tapMessageRowToOpenContextMenu",
         "nagram.messageDoubleTapAction",
         "nagram.messageDoubleTapActionWithoutEditPermission",
+        "nextgram.modernProfileMusicCard",
         "nagram.showProfileId",
         "nagram.profileOpensMutualGroups",
         "nagram.uploadSpeedBoost",

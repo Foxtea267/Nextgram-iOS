@@ -334,6 +334,10 @@ private func webBrowserSettingsControllerEntries(context: AccountContext, presen
     entries.append(.browser(presentationData.theme, presentationData.strings.WebBrowser_Telegram, nil, nil, !accountSettings.openExternalBrowser, 0))
         
     var index: Int32 = 1
+    // MARK: NEXTGRAM
+    let isSystemDefault = defaultExternalBrowser != nagramInAppSafariBrowserIdentifier && !options.contains(where: { $0.identifier == defaultExternalBrowser })
+    entries.append(.browser(presentationData.theme, ngI18n("Nagram.WebBrowser.SystemDefault", presentationData.strings.baseLanguageCode), nil, "default", accountSettings.openExternalBrowser && isSystemDefault, index))
+    index += 1
     // MARK: NAGRAM — "Safari (In-App)": links open in SFSafariViewController.
     entries.append(.browser(presentationData.theme, ngI18n("Nagram.WebBrowser.InAppSafari", presentationData.strings.baseLanguageCode), .safari, nagramInAppSafariBrowserIdentifier, accountSettings.openExternalBrowser && defaultExternalBrowser == nagramInAppSafariBrowserIdentifier, index))
     index += 1

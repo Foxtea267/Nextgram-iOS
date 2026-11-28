@@ -2780,7 +2780,7 @@ final class PeerInfoScreenNode: ViewControllerTracingNode, PeerInfoScreenNodePro
             nagramStringSignal("nextgram.localProfileRating", defaultValue: ""), // MARK: NEXTGRAM
             nagramBoolSignal("nextgram.showcasePhoneEnabled", defaultValue: NagramSettings.shared.showLocalProfileCard), // MARK: NEXTGRAM
             nagramBoolSignal("nextgram.showcaseRatingEnabled", defaultValue: NagramSettings.shared.showLocalProfileCard), // MARK: NEXTGRAM
-            nagramBoolSignal("nextgram.showcaseTonEnabled", defaultValue: true) // MARK: NEXTGRAM
+            combineLatest(nagramBoolSignal("nextgram.showcaseTonEnabled", defaultValue: true), nagramBoolSignal("nextgram.modernProfileMusicCard", defaultValue: true)) // MARK: NEXTGRAM
         ).startStrict(next: { [weak self] _, _, _, _, _, _, _, _, _, _, _, _, _ in // MARK: NEXTGRAM
             self?.requestLayout(animated: false)
         }))
@@ -3419,8 +3419,9 @@ final class PeerInfoScreenNode: ViewControllerTracingNode, PeerInfoScreenNodePro
                     playlistLocation: playlistLocation,
                     parentNavigationController: self.controller?.navigationController as? NavigationController
                 )
-                musicController.navigationPresentation = .flatModal
-                self.controller?.push(musicController)
+                // MARK: NEXTGRAM — Present above the profile with the window's full layout.
+                self.controller?.view.endEditing(true)
+                self.controller?.present(musicController, in: .window(.root))
             }
         }))
     }
@@ -5879,7 +5880,8 @@ final class PeerInfoScreenNode: ViewControllerTracingNode, PeerInfoScreenNodePro
             self.layoutHeldDuringExpansion = nil
             // The music strip arrived or left while the views were lent (the header still has what it had when they were
             // lent): it moves in as it does outside an expansion, instead of appearing in one frame.
-            let stripChanged = self.headerNode.hasBottomStrip != self.hasProfileMusic(data: self.data)
+            // MARK: NEXTGRAM — Only the compact style is part of the header.
+            let stripChanged = self.headerNode.hasBottomStrip != (!NagramSettings.shared.modernProfileMusicCard && self.hasProfileMusic(data: self.data))
             self.containerLayoutUpdated(layout: held.layout, navigationHeight: held.navigationHeight, transition: stripChanged ? .animated(duration: 0.3, curve: .spring) : .immediate)
         }
         let actions = self.actionsAfterExpansion
@@ -5956,6 +5958,14 @@ final class PeerInfoScreenNode: ViewControllerTracingNode, PeerInfoScreenNodePro
             let editItems = (self.isSettings || self.isMyProfile) ? settingsEditingItems(data: self.data, state: self.state, context: self.context, presentationData: self.presentationData, interaction: self.interaction, isMyProfile: self.isMyProfile) : editingItems(data: self.data, boostStatus: self.boostStatus, state: self.state, chatLocation: self.chatLocation, context: self.context, presentationData: self.presentationData, interaction: self.interaction)
             var items = self.isSettings ? settingsItems(data: self.data, context: self.context, presentationData: self.presentationData, interaction: self.interaction, isExpanded: self.headerNode.isAvatarExpanded, nagramShowCallsTab: self.nagramShowCallsTab) : infoItems(data: self.data, context: self.context, presentationData: self.presentationData, interaction: self.interaction, reactionSourceMessageId: self.reactionSourceMessageId, canDeleteReaction: self.canDeleteReaction, callMessages: self.callMessages, chatLocation: self.chatLocation, isOpenedFromChat: self.isOpenedFromChat, isMyProfile: self.isMyProfile)
             
+            // MARK: NEXTGRAM — Show the saved song before the other profile sections.
+            if !self.isSettings, !self.state.isEditing, NagramSettings.shared.modernProfileMusicCard,
+               let peer = self.data?.savedMessagesPeer ?? self.data?.peer,
+               let file = self.headerNode.profileMusic(peer: peer, screenData: self.data) {
+                let item = NextgramProfileMusicItem(peer: peer, file: file, openMusic: { [weak self] in self?.displaySavedMusic() })
+                items.insert((item.id, [item]), at: 0)
+            }
+
             // MARK: NAGRAM — Expose user-selected group settings items on the group profile.
             if let peer = self.data?.peer {
                 let isGroup: Bool
@@ -6014,14 +6024,18 @@ final class PeerInfoScreenNode: ViewControllerTracingNode, PeerInfoScreenNodePro
                     transition.updateAlpha(node: sectionNode, alpha: self.underHeaderContentsAlpha, delay: 0.1)
                 }
                              
-                let sectionWidth = layout.size.width - insets.left - insets.right
+                // MARK: NEXTGRAM — The music card has 12pt outer margins on iPhone.
+                let isMusicCard = sectionItems.first is NextgramProfileMusicItem
+                let sectionLeft = isMusicCard ? max(12, insets.left - 4) : insets.left
+                let sectionRight = isMusicCard ? max(12, insets.right - 4) : insets.right
+                let sectionWidth = layout.size.width - sectionLeft - sectionRight
                 if isFirstSection && sectionItems.first is PeerInfoScreenHeaderItem && !self.state.isEditing {
                     if self.data?.peer?.profileColor == nil && !self.headerNode.hasBottomStrip {
                         contentHeight -= 16.0
                     }
                 }
                 let sectionHeight = sectionNode.update(context: self.context, width: sectionWidth, safeInsets: UIEdgeInsets(), hasCorners: !insets.left.isZero, presentationData: self.presentationData, items: sectionItems, transition: transition)
-                let sectionFrame = CGRect(origin: CGPoint(x: insets.left, y: contentHeight), size: CGSize(width: sectionWidth, height: sectionHeight))
+                let sectionFrame = CGRect(origin: CGPoint(x: sectionLeft, y: contentHeight), size: CGSize(width: sectionWidth, height: sectionHeight)) // MARK: NEXTGRAM
                 if additive {
                     transition.updateFrameAdditive(node: sectionNode, frame: sectionFrame)
                 } else {

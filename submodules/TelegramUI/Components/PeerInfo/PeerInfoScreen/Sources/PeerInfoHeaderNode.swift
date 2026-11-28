@@ -763,7 +763,8 @@ final class PeerInfoHeaderNode: ASDisplayNode {
             backgroundCoverSubject = nil
         }
         
-        let currentSavedMusic = self.profileMusic(peer: peer, screenData: screenData)
+        // MARK: NEXTGRAM — The card has its own section below the header.
+        let currentSavedMusic = NagramSettings.shared.modernProfileMusicCard ? nil : self.profileMusic(peer: peer, screenData: screenData)
         let currentWalletBalance: Int64?
         if !self.isSettings, let balance = (screenData?.cachedData as? CachedUserData)?.walletCard?.balance, balance >= 100_000_000 {
             currentWalletBalance = balance

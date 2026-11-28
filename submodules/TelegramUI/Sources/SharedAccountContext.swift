@@ -941,7 +941,7 @@ public final class SharedAccountContextImpl: SharedAccountContext {
                 return Signal { _ in
                     let disposables = DisposableSet()
                     for (_, context, _) in activeAccounts.accounts {
-                        disposables.add((context.account.stateManager.notificationMessages
+                        disposables.add((nextgramNotificationMessages(context: context) // MARK: NEXTGRAM
                         |> deliverOnMainQueue).start(next: { messageList in
                             // MARK: NEXTGRAM — In the foreground, other accounts still need a system banner.
                             guard UIApplication.shared.applicationState != .active || context.account.id != activeAccounts.primary?.account.id else {

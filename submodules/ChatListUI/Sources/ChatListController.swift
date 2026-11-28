@@ -3811,12 +3811,13 @@ public class ChatListControllerImpl: TelegramBaseController, ChatListController 
         return NavigationBarComponent.Button(id: "nextgramSidebar",
             content: .icon(imageName: "Chat/Title Panels/SidebarIcon"),
             staysInRow: true,
-            action: { [weak self] _ in self?.openNextgramChatSidebar() },
+            usesCustomPressFeedback: NagramSettings.shared.chatSidebarStyleValue == .chatGPT, // MARK: NEXTGRAM
+            action: { [weak self] sourceView in self?.openNextgramChatSidebar(sourceView: sourceView) }, // MARK: NEXTGRAM
             accessibilityLabel: ngI18n("Nagram.ChatSidebar.Open", self.presentationData.strings.baseLanguageCode)
         )
     }
 
-    private func openNextgramChatSidebar() {
+    private func openNextgramChatSidebar(sourceView: UIView) { // MARK: NEXTGRAM
         guard self.nextgramChatSidebar == nil else { return }
         let strings = self.presentationData.strings
         let root = self.context.sharedContext.mainWindow?.viewController as? TelegramRootControllerInterface
@@ -3842,10 +3843,10 @@ public class ChatListControllerImpl: TelegramBaseController, ChatListController 
         // MARK: NEXTGRAM — Show the navigation actions in the selected sidebar style.
         let style: NextgramChatSidebar.Style = NagramSettings.shared.chatSidebarStyleValue == .chatGPT ? .drawer : .panel
         let sidebar = NextgramChatSidebar(theme: self.presentationData.theme, title: "Nextgram", closeTitle: strings.Common_Close, actions: actions, style: style, search: (strings.Common_Search, { [weak self] in
-            self?.activateSearch()
+            self?.activateSearch(searchContentNode: nil, allowHiddenSearch: true)
         })) // MARK: NEXTGRAM
         self.nextgramChatSidebar = sidebar
-        sidebar.open(in: self.navigationController?.view ?? self.view)
+        sidebar.open(in: self.navigationController?.view ?? self.view, sourceView: sourceView) // MARK: NEXTGRAM
     }
 
     @objc func editPressed() {
@@ -5101,7 +5102,7 @@ public class ChatListControllerImpl: TelegramBaseController, ChatListController 
     }
         
     private var previousSearchToggleTimestamp: Double?
-    func activateSearch(filter: ChatListSearchFilter = .chats, query: String? = nil, skipScrolling: Bool = false, searchContentNode: NavigationBarSearchContentNode?) {
+    func activateSearch(filter: ChatListSearchFilter = .chats, query: String? = nil, skipScrolling: Bool = false, searchContentNode: NavigationBarSearchContentNode?, allowHiddenSearch: Bool = false) { // MARK: NEXTGRAM
         Task { @MainActor [weak self] in
             guard let self else {
                 return
@@ -5134,7 +5135,7 @@ public class ChatListControllerImpl: TelegramBaseController, ChatListController 
                     let nagramUseTabBarSearch = searchContentNode == nil && self.nagramCanActivateTabBarSearch?() == true
                     if !nagramUseTabBarSearch && searchContentNode == nil {
                         searchContentNode = (self.chatListDisplayNode.navigationBarView.view as? ChatListNavigationBar.View)?.searchContentNode
-                        if searchContentNode == nil {
+                        if searchContentNode == nil && !allowHiddenSearch { // MARK: NEXTGRAM
                             return
                         }
                     }
@@ -5198,7 +5199,9 @@ public class ChatListControllerImpl: TelegramBaseController, ChatListController 
             searchContentNode = navigationBarView.searchContentNode
         }
         
-        if let searchContentNode {
+        // MARK: NEXTGRAM — Sidebar search has no visible placeholder to return to when the top search is hidden.
+        let hasVisiblePlaceholder = self.location != .chatList(groupId: .root) || NagramSettings.shared.bottomBarSettings.topSearchVisible
+        if let searchContentNode, hasVisiblePlaceholder {
             let previousFrame = searchContentNode.placeholderNode.frame
             if case .chatList(.root) = self.location {
                 searchContentNode.placeholderNode.frame = previousFrame.offsetBy(dx: 0.0, dy: 79.0)

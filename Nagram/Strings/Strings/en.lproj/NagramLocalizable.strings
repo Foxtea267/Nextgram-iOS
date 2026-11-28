@@ -381,6 +381,8 @@
 "Nagram.ConfirmCall.Video" = "Start a video call?";
 "Nagram.ConfirmCall.Audio" = "Start a voice call?";
 "Nagram.Section.Profile" = "Profile";
+"Nextgram.ModernProfileMusicCard" = "New profile music card";
+"Nextgram.UseOriginalProfileMusicStrip" = "Use original music strip";
 "Nagram.ShowProfileId" = "Show User ID";
 "Nagram.ShowDC" = "Show Data Center";
 "Nagram.ShowRegDate" = "Show Registration Date";
@@ -1133,6 +1135,7 @@ With iCloud Keychain sync on, backups follow your other devices and appear on th
 "Nagram.HighRefreshRateScrolling" = "High Refresh Rate Scrolling";
 "Nagram.HighRefreshRateScrolling.Footer" = "Keeps lists at the screen's highest refresh rate while you drag them, not only after you let go. Smoother on ProMotion displays, but uses more battery.";
 "Nagram.WebBrowser.InAppSafari" = "Safari (In-App)";
+"Nagram.WebBrowser.SystemDefault" = "System Default Browser";
 "Nagram.Update.Signing.ProfileRequired" = "Add a provisioning profile that matches this app and certificate.";
 "Nagram.Update.Cache.Section" = "Update Storage";
 "Nagram.Update.Cache.Clear" = "Clear Downloaded Updates";
@@ -1194,6 +1197,17 @@ With iCloud Keychain sync on, backups follow your other devices and appear on th
 "Nagram.NotificationPolicy.Mode.default" = "Default";
 "Nagram.NotificationPolicy.Mode.silent" = "Silent";
 "Nagram.NotificationPolicy.Mode.off" = "Off";
+"Nagram.NotificationFilter" = "Only Notify for Matches";
+"Nagram.NotificationFilter.Hint" = "For this account, alert when a message matches any selected condition. Selecting none silences all message alerts. Depending on how the app is signed, silent pushes may still appear in Notification Center.";
+"Nagram.NotificationFilter.Replies" = "Replies to me";
+"Nagram.NotificationFilter.Mentions" = "Mentions of me";
+"Nagram.NotificationFilter.Contacts" = "Messages from contacts";
+"Nagram.NotificationFilter.Chats" = "Selected chats";
+"Nagram.NotificationFilter.Keywords" = "Custom keywords";
+"Nagram.NotificationFilter.ChooseChats" = "Choose chats";
+"Nagram.NotificationFilter.AddKeyword" = "Add keyword";
+"Nagram.NotificationFilter.EditKeyword" = "Edit keyword";
+"Nagram.NotificationFilter.KeywordPlaceholder" = "Enter a word or phrase to match";
 "Nagram.MessageEditHistory.OpenImage" = "Open saved image";
 "Nagram.Fonts.Title" = "Fonts";
 "Nagram.Fonts.InterfaceLatin" = "Interface · Latin";
@@ -1283,6 +1297,7 @@ With iCloud Keychain sync on, backups follow your other devices and appear on th
 "Nagram.MusicPlayer.DiagnosticsWord" = "word-synced";
 "Nagram.MusicPlayer.DiagnosticsLine" = "line-synced";
 "Nagram.MusicPlayer.DiagnosticsPlain" = "plain text";
+"Nagram.MusicPlayer.DiagnosticsTranslations" = "Translated lines: %d";
 "Nagram.MusicPlayer.DiagnosticsMissingMetadata" = "No request sent because the title, artist, or duration is missing or invalid.";
 "Nagram.MusicPlayer.DiagnosticsMemoryCache" = "Memory cache hit";
 "Nagram.MusicPlayer.DiagnosticsDiskCache" = "Disk cache hit";

@@ -164,22 +164,10 @@ extension ChatControllerImpl {
                             self.chatDisplayNode.dismissInput()
 
                             let settings = sharedData.entries[ApplicationSpecificSharedDataKeys.webBrowserSettings]?.get(WebBrowserSettings.self) ?? WebBrowserSettings.defaultSettings
-                            var defaultWebBrowser = settings.defaultWebBrowser
-                            if defaultWebBrowser == nil || defaultWebBrowser == "inApp" || defaultWebBrowser == "inAppSafari" {
-                                defaultWebBrowser = "safari"
-                            }
-
+                            // MARK: NEXTGRAM
                             let targetUrl = chatLinkContextMenuCanonicalUrl(from: url)?.absoluteString ?? url
-                            let openInOptions = availableOpenInOptions(context: self.context, item: .url(url: targetUrl))
-                            if let option = openInOptions.first(where: { $0.identifier == defaultWebBrowser }) {
-                                if case let .openUrl(openInUrl) = option.action() {
-                                    self.context.sharedContext.applicationBindings.openUrl(openInUrl)
-                                } else {
-                                    self.context.sharedContext.applicationBindings.openUrl(targetUrl)
-                                }
-                            } else {
-                                self.context.sharedContext.applicationBindings.openUrl(targetUrl)
-                            }
+                            let destination = preferredExternalWebDestination(context: self.context, url: targetUrl, browserIdentifier: settings.defaultWebBrowser)
+                            self.context.sharedContext.applicationBindings.openUrl(destination.url)
                         })
                     } else {
                         self.openResolved(result: result, sourceMessageId: nil, forceExternal: true, concealed: false)

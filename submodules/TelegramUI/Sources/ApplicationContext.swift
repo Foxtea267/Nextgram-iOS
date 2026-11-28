@@ -38,6 +38,38 @@ import NagramSettings
 import NagramSettingsSignal
 import NextgramNotificationPolicy // MARK: NEXTGRAM
 
+// MARK: NEXTGRAM — Apply the same account rules to in-app banners and the local notification fallback.
+typealias NextgramNotificationBatch = [([EngineRawMessage], EnginePeerGroupId, Bool, EngineMessageHistoryThreadData?)]
+
+func nextgramNotificationMessages(context: AccountContext) -> Signal<NextgramNotificationBatch, NoError> {
+    let account = context.account
+    let accountPeerId = account.peerId
+    return account.stateManager.notificationMessages
+    |> mapToQueue { batch -> Signal<NextgramNotificationBatch, NoError> in
+        guard !batch.isEmpty else { return .single(batch) }
+        let filter = NextgramNotificationFilter.load(accountId: accountPeerId.toInt64())
+        guard filter.isEnabled else { return .single(batch) }
+        return account.postbox.transaction { transaction in
+            batch.compactMap { messages, groupId, notify, threadData in
+                let matching = messages.filter { message in
+                    filter.allows(
+                        message: EngineMessage(message),
+                        accountPeerId: accountPeerId,
+                        accountPeer: { transaction.getPeer(accountPeerId).map(EnginePeer.init) },
+                        isContact: { transaction.isPeerContact(peerId: $0) },
+                        resolveMessage: { transaction.getMessage($0).map(EngineMessage.init) }
+                    )
+                }
+                guard let first = matching.first else { return nil }
+                // Incoming groups put the newly received message first, followed by earlier album items.
+                // Scheduled batches instead contain multiple independently delivered reminders.
+                guard first.id == messages.first?.id || first.flags.contains(.WasScheduled) else { return nil }
+                return (matching, groupId, notify, threadData)
+            }
+        }
+    }
+}
+
 // MARK: NEXTGRAM — Schedule a local notification when APNs is unavailable but MTProto remains online.
 func nagramScheduleLocalMessageNotification(context: AccountContext, messages: [EngineRawMessage], notify: Bool) {
     let messages = nextgramFilterHiddenMemberNotifications(messages, accountId: context.account.peerId.toInt64()) // MARK: NEXTGRAM
@@ -431,14 +463,15 @@ final class AuthorizedApplicationContext {
 
         let engine = context.engine
         let nextgramNotificationAccountId = context.account.peerId.toInt64() // MARK: NEXTGRAM
-        self.notificationMessagesDisposable.set((context.account.stateManager.notificationMessages
+        self.notificationMessagesDisposable.set((nextgramNotificationMessages(context: context) // MARK: NEXTGRAM
         |> map { messageList -> [([EngineRawMessage], EnginePeerGroupId, Bool, EngineMessageHistoryThreadData?)] in
             messageList.compactMap { messages, groupId, notify, threadData in
                 let visibleMessages = nextgramFilterHiddenMemberNotifications(messages, accountId: nextgramNotificationAccountId)
                 return visibleMessages.isEmpty ? nil : (visibleMessages, groupId, notify, threadData)
             }
         } // MARK: NEXTGRAM
-        |> mapToSignal { messageList in
+        |> filter { !$0.isEmpty } // MARK: NEXTGRAM — Ignore empty batches and finish each chat-index lookup in order.
+        |> mapToQueue { messageList in
             return engine.data.get(EngineDataMap(
                 messageList.compactMap { item -> TelegramEngine.EngineData.Item.Messages.ChatListIndex? in
                     if let message = item.0.first {

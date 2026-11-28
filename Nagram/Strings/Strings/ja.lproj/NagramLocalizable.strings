@@ -372,6 +372,8 @@
 "Nagram.ConfirmCall.Video" = "ビデオ通話を発信しますか？";
 "Nagram.ConfirmCall.Audio" = "音声通話を発信しますか？";
 "Nagram.Section.Profile" = "プロフィール";
+"Nextgram.ModernProfileMusicCard" = "新しいプロフィール音楽カード";
+"Nextgram.UseOriginalProfileMusicStrip" = "従来の音楽バーを使う";
 "Nagram.ShowProfileId" = "ユーザーIDを表示";
 "Nagram.ShowDC" = "データセンターを表示";
 "Nagram.ShowRegDate" = "登録日を表示";
@@ -1124,6 +1126,7 @@ iCloud キーチェーン同期を有効にすると、バックアップは他�
 "Nagram.HighRefreshRateScrolling" = "高リフレッシュレートのスクロール";
 "Nagram.HighRefreshRateScrolling.Footer" = "リストをドラッグしている間も、指を離した後だけでなく、画面の最高リフレッシュレートで描画します。ProMotion ディスプレイではより滑らかになりますが、バッテリーの消費が増えます。";
 "Nagram.WebBrowser.InAppSafari" = "Safari（アプリ内）";
+"Nagram.WebBrowser.SystemDefault" = "システムのデフォルトブラウザ";
 "Nagram.Update.Signing.ProfileRequired" = "このアプリと証明書に一致するプロビジョニングプロファイルを追加してください。";
 "Nagram.Update.Cache.Section" = "アップデートのストレージ";
 "Nagram.Update.Cache.Clear" = "ダウンロード済みのアップデートを削除";
@@ -1194,6 +1197,17 @@ iCloud キーチェーン同期を有効にすると、バックアップは他�
 "Nagram.NotificationPolicy.Mode.default" = "デフォルト";
 "Nagram.NotificationPolicy.Mode.silent" = "サイレント";
 "Nagram.NotificationPolicy.Mode.off" = "オフ";
+"Nagram.NotificationFilter" = "条件に合うメッセージのみ通知";
+"Nagram.NotificationFilter.Hint" = "このアカウントでは、選んだ条件のいずれかに合うメッセージを通知します。何も選ばないと、すべてのメッセージ通知が消音されます。アプリの署名によっては、消音した通知も通知センターに残ります。";
+"Nagram.NotificationFilter.Replies" = "自分への返信";
+"Nagram.NotificationFilter.Mentions" = "自分へのメンション";
+"Nagram.NotificationFilter.Contacts" = "連絡先からのメッセージ";
+"Nagram.NotificationFilter.Chats" = "指定したチャット";
+"Nagram.NotificationFilter.Keywords" = "カスタムキーワード";
+"Nagram.NotificationFilter.ChooseChats" = "チャットを選択";
+"Nagram.NotificationFilter.AddKeyword" = "キーワードを追加";
+"Nagram.NotificationFilter.EditKeyword" = "キーワードを編集";
+"Nagram.NotificationFilter.KeywordPlaceholder" = "一致させたい単語やフレーズ";
 "Nagram.MessageEditHistory.OpenImage" = "保存された画像を表示";
 "Nagram.Fonts.Title" = "フォント";
 "Nagram.Fonts.InterfaceLatin" = "画面 · 欧文";
@@ -1283,6 +1297,7 @@ iCloud キーチェーン同期を有効にすると、バックアップは他�
 "Nagram.MusicPlayer.DiagnosticsWord" = "単語同期";
 "Nagram.MusicPlayer.DiagnosticsLine" = "行同期";
 "Nagram.MusicPlayer.DiagnosticsPlain" = "テキスト";
+"Nagram.MusicPlayer.DiagnosticsTranslations" = "翻訳 %d 行";
 "Nagram.MusicPlayer.DiagnosticsMissingMetadata" = "曲名、アーティスト、または再生時間が無効なため、リクエストを送信しませんでした。";
 "Nagram.MusicPlayer.DiagnosticsMemoryCache" = "メモリキャッシュから取得";
 "Nagram.MusicPlayer.DiagnosticsDiskCache" = "ディスクキャッシュから取得";

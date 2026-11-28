@@ -255,6 +255,7 @@ public struct NextgramSettingsBackup {
         "nagram.chatHeaderDarkShadeOpacity": (.appearance, .integer),
         "nagram.globalHeaderBlurEnabled": (.appearance, .boolean),
         "nagram.globalHeaderShadeEnabled": (.appearance, .boolean),
+        "nextgram.modernProfileMusicCard": (.appearance, .boolean),
         "nagram.showProfileId": (.appearance, .boolean),
         "nagram.profileOpensMutualGroups": (.appearance, .boolean),
         "nagram.hideTabBarPermissionWarnings": (.appearance, .boolean),

@@ -530,6 +530,7 @@ private struct NotificationContent: CustomStringConvertible {
     var userInfo: [AnyHashable: Any] = [:]
     var attachments: [UNNotificationAttachment] = []
     var silent = false
+    var filteredMessagePlaceholder: String?
     // MARK: NAGRAM
     var dismissAfterDelivery = false
 
@@ -637,6 +638,17 @@ private struct NotificationContent: CustomStringConvertible {
 
     func generate() -> UNNotificationContent {
         var content = UNMutableNotificationContent()
+        if let placeholder = self.filteredMessagePlaceholder {
+            // Without the entitlement, the filtered alert goes quietly to the notification list.
+            if canFilterEmptyControlNotifications { return UNNotificationContent() }
+            content.body = placeholder
+            content.interruptionLevel = .passive
+            content.threadIdentifier = self.threadId ?? ""
+            content.userInfo = self.userInfo
+            content.userInfo[NextgramNotificationFilter.suppressedPushKey] = true
+            content.badge = self.badge.map { NSNumber(value: $0) }
+            return content
+        }
         
         //Logger.shared.log("NotificationService", "Generating final content: \(self.description)")
 
@@ -866,6 +878,52 @@ private func notificationPayloadInt32(_ value: Any?) -> Int32? {
     return Int32(int64)
 }
 
+private struct SelectiveMessagePush {
+    let filter: NextgramNotificationFilter
+    let accountPeerId: PeerId
+    let chatId: PeerId
+    let authorId: PeerId?
+    let personal: Bool
+    let placeholder: String
+
+    init?(accountPeerId: PeerId, chatId: PeerId, payload: [String: Any], placeholder: String) {
+        let filter = NextgramNotificationFilter.load(accountId: accountPeerId.toInt64())
+        guard filter.isEnabled else { return nil }
+        self.filter = filter
+        self.accountPeerId = accountPeerId
+        self.chatId = chatId
+        self.personal = notificationPayloadInt64(payload["mention"]) == 1
+        self.placeholder = placeholder
+        if chatId.namespace == Namespaces.Peer.CloudUser {
+            self.authorId = chatId
+        } else if payload["chat_from_broadcast_id"] == nil, payload["chat_from_group_id"] == nil, let id = notificationPayloadInt64(payload["chat_from_id"]) {
+            self.authorId = PeerId(namespace: Namespaces.Peer.CloudUser, id: ._internalFromInt64Value(id))
+        } else {
+            self.authorId = nil
+        }
+    }
+
+    func apply(to content: inout NotificationContent, transaction: Transaction? = nil, message: Message? = nil) {
+        guard !content.dismissAfterDelivery else { return }
+        let allowed: Bool
+        if let transaction, let message {
+            allowed = self.filter.allows(
+                message: EngineMessage(message), accountPeerId: self.accountPeerId,
+                accountPeer: { transaction.getPeer(self.accountPeerId).flatMap(EnginePeer.init) },
+                isContact: { transaction.isPeerContact(peerId: $0) },
+                resolveMessage: { transaction.getMessage($0).map(EngineMessage.init) }
+            )
+        } else {
+            // Until the message syncs Telegram's push flag means "mention OR reply".
+            // It proves a match only when the subscriber selected both.
+            let personalMatch = self.personal && self.filter.replies && self.filter.mentions
+            let isContact = self.filter.contacts && self.authorId.flatMap { transaction?.isPeerContact(peerId: $0) } == true
+            allowed = self.filter.allows(chatId: self.chatId.toInt64(), text: content.body ?? "", isReply: personalMatch, isMention: personalMatch, isContact: isContact)
+        }
+        content.filteredMessagePlaceholder = allowed ? nil : self.placeholder
+    }
+}
+
 private func notificationPeerId(_ payload: [AnyHashable: Any]) -> PeerId? {
     if let value = notificationPayloadInt64(payload["from_id"]) {
         return PeerId(namespace: Namespaces.Peer.CloudUser, id: PeerId.Id._internalFromInt64Value(value))
@@ -993,27 +1051,20 @@ private final class NotificationServiceHandler {
 
         let networkArguments = NetworkInitializationArguments(apiId: apiId, apiHash: apiHash, languagesCategory: languagesCategory, appVersion: appVersion, voipMaxLayer: 0, voipVersions: [], appData: .single(buildConfig.bundleData(withAppToken: nil, tokenType: nil, tokenEnvironment: nil, signatureDict: nil)), externalRequestVerificationStream: .never(), externalRecaptchaRequestVerification: { _, _ in return .never() }, autolockDeadine: .single(nil), encryptionProvider: OpenSSLEncryptionProvider(), deviceModelName: nil, useBetaFeatures: !buildConfig.isAppStoreBuild, isICloudEnabled: false)
         
+        let presentationData = (try? Data(contentsOf: URL(fileURLWithPath: notificationsPresentationDataPath(rootPath: rootPath))))
+            .flatMap { try? JSONDecoder().decode(NotificationsPresentationData.self, from: $0) }
+        let genericMessage = presentationData?.applicationLockedMessageString ?? "You have a new message"
         let isLockedMessage: String?
         let isLockedStoryMessage: String?
         if let data = try? Data(contentsOf: URL(fileURLWithPath: appLockStatePath(rootPath: rootPath))), let state = try? JSONDecoder().decode(LockState.self, from: data), isAppLocked(state: state) {
-            if let notificationsPresentationData = try? Data(contentsOf: URL(fileURLWithPath: notificationsPresentationDataPath(rootPath: rootPath))), let notificationsPresentationDataValue = try? JSONDecoder().decode(NotificationsPresentationData.self, from: notificationsPresentationData) {
-                isLockedMessage = notificationsPresentationDataValue.applicationLockedMessageString
-                isLockedStoryMessage = notificationsPresentationDataValue.applicationLockedStoryString ?? notificationsPresentationDataValue.applicationLockedMessageString
-            } else {
-                isLockedMessage = "You have a new message"
-                isLockedStoryMessage = "You have a new story"
-            }
+            isLockedMessage = genericMessage
+            isLockedStoryMessage = presentationData.map { $0.applicationLockedStoryString ?? genericMessage } ?? "You have a new story"
         } else {
             isLockedMessage = nil
             isLockedStoryMessage = nil
         }
         
-        let incomingCallMessage: String
-        if let notificationsPresentationData = try? Data(contentsOf: URL(fileURLWithPath: notificationsPresentationDataPath(rootPath: rootPath))), let notificationsPresentationDataValue = try? JSONDecoder().decode(NotificationsPresentationData.self, from: notificationsPresentationData) {
-            incomingCallMessage = notificationsPresentationDataValue.incomingCallString
-        } else {
-            incomingCallMessage = "is calling you"
-        }
+        let incomingCallMessage = presentationData?.incomingCallString ?? "is calling you"
 
         Logger.shared.log("NotificationService \(episode)", "Begin processing payload")
 
@@ -1298,6 +1349,7 @@ private final class NotificationServiceHandler {
                     }
 
                     var action: Action?
+                    var selectivePush: SelectiveMessagePush?
 
                     if let callData = callData {
                         action = .call(callData)
@@ -1390,27 +1442,18 @@ private final class NotificationServiceHandler {
                                 messageIdValue = MessageId(peerId: peerId, namespace: Namespaces.Message.Cloud, id: messageId)
                             }
                             
-                            var isReaction = false
-                            if let category = aps["category"] as? String {
+                            let pushCategory = aps["category"] as? String
+                            let isReaction = pushCategory == "t" || pushCategory == "str" || aps["r"] != nil || aps["react_emoji"] != nil || payloadJson["r"] != nil || payloadJson["react_emoji"] != nil
+                            if let category = pushCategory {
                                 if peerId.isGroupOrChannel && ["r", "m"].contains(category) {
                                     content.category = "g\(category)"
                                 } else {
                                     content.category = category
                                 }
                                 
-                                if aps["r"] != nil || aps["react_emoji"] != nil {
-                                    isReaction = true
-                                    content.category = "t"
-                                } else if payloadJson["r"] != nil || payloadJson["react_emoji"] != nil {
-                                    isReaction = true
+                                if isReaction && category != "str" {
                                     content.category = "t"
                                 }
-                                
-                                if category == "str" {
-                                    isReaction = true
-                                }
-
-                                let _ = messageId
                             }
                             
                             if let storyId = storyId {
@@ -1505,6 +1548,10 @@ private final class NotificationServiceHandler {
                                 var enableInlineEmoji = true
                                 if let _ = aps["_ddie"] {
                                     enableInlineEmoji = false
+                                }
+                                if !isReaction && (messageIdValue != nil || peerId.namespace == Namespaces.Peer.SecretChat || ["r", "m", "c", "gr", "gm"].contains(pushCategory ?? "")) {
+                                    selectivePush = SelectiveMessagePush(accountPeerId: accountPeerId, chatId: peerId, payload: payloadJson, placeholder: genericMessage)
+                                    selectivePush?.apply(to: &content)
                                 }
                                 action = .poll(peerId: peerId, content: content, messageId: messageIdValue, reportDelivery: reportDelivery, enableInlineEmoji: enableInlineEmoji)
 
@@ -1692,7 +1739,7 @@ private final class NotificationServiceHandler {
                                             return
                                         }
                                         
-                                        let mediaAttachment = mediaAttachment ?? customMedia
+                                        let mediaAttachment = content.filteredMessagePlaceholder == nil ? (mediaAttachment ?? customMedia) : nil
 
                                         var fetchMediaSignal: Signal<Data?, NoError> = .single(nil)
                                         if let mediaAttachment {
@@ -2220,7 +2267,7 @@ private final class NotificationServiceHandler {
                                 }
 
                                 let pollWithUpdatedContent: Signal<(NotificationContent, Media?), NoError>
-                                if interactionAuthorId != nil || messageId != nil {
+                                if interactionAuthorId != nil || messageId != nil || selectivePush != nil {
                                     pollWithUpdatedContent = stateManager.postbox.transaction { transaction -> (NotificationContent, Media?) in
                                         var content = initialContent
                                         
@@ -2271,6 +2318,10 @@ private final class NotificationServiceHandler {
                                             }
                                         }
 
+                                        if let selectivePush {
+                                            selectivePush.apply(to: &content, transaction: transaction, message: messageId.flatMap { transaction.getMessage($0) })
+                                            updateCurrentContent(content)
+                                        }
                                         return (content, nil)
                                     }
                                     |> then(
@@ -2283,7 +2334,9 @@ private final class NotificationServiceHandler {
                                             var content = content
                                             
                                             var parsedMedia: Media?
-                                            if let messageId, let message = transaction.getMessage(messageId) {
+                                            let message = messageId.flatMap { transaction.getMessage($0) }
+                                            selectivePush?.apply(to: &content, transaction: transaction, message: message)
+                                            if let message {
                                                 // MARK: NEXTGRAM — Apply the same persisted filters to parsed background notifications.
                                                 let regexHidden = NagramSettings.shared.regexFilterMatcher(peerId: message.id.peerId.toInt64(), isOutgoing: false).map {
                                                     $0.isHidden(text: message.text, authorPeerId: message.author?.id.id._internalGetInt64Value())
@@ -2321,7 +2374,7 @@ private final class NotificationServiceHandler {
                                                 case .default: break
                                                 }
                                             }
-                                            if let messageId, let message = transaction.getMessage(messageId), !content.dismissAfterDelivery, !message.containsSecretMedia, !message.attributes.contains(where: { $0 is MediaSpoilerMessageAttribute }) {
+                                            if let message, !content.dismissAfterDelivery, content.filteredMessagePlaceholder == nil, !message.containsSecretMedia, !message.attributes.contains(where: { $0 is MediaSpoilerMessageAttribute }) {
                                                 if let media = message.media.first {
                                                     parsedMedia = media
                                                 }
@@ -2359,6 +2412,7 @@ private final class NotificationServiceHandler {
                                                 }
                                             }
                                             
+                                            if selectivePush != nil { updateCurrentContent(content) }
                                             return (content, parsedMedia)
                                         }
                                     }

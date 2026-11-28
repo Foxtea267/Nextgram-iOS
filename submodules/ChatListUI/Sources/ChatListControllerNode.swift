@@ -1917,7 +1917,8 @@ final class ChatListControllerNode: ASDisplayNode, ASGestureRecognizerDelegate {
         
         let shouldHideHomeSearchBar: Bool // MARK: NAGRAM
         if case .chatList(groupId: .root) = self.location {
-            shouldHideHomeSearchBar = !NagramSettings.shared.bottomBarSettings.topSearchVisible
+            // MARK: NEXTGRAM — A sidebar search can open a top field even when the idle field is hidden.
+            shouldHideHomeSearchBar = !NagramSettings.shared.bottomBarSettings.topSearchVisible && self.isSearchDisplayControllerActive?.isExternal != false
         } else {
             shouldHideHomeSearchBar = false
         }
@@ -2433,7 +2434,7 @@ final class ChatListControllerNode: ASDisplayNode, ASGestureRecognizerDelegate {
         let searchTips = await ApplicationSpecificNotice.getGlobalPostsSearch(accountManager: self.context.sharedContext.accountManager).get()
         contentNode.displayGlobalPostsNewBadge = searchTips < 3
         
-        self.searchDisplayController = SearchDisplayController(presentationData: self.presentationData, mode: .list, contentNode: contentNode, cancel: { [weak self] in
+        self.searchDisplayController = SearchDisplayController(presentationData: self.presentationData, mode: .list, placeholder: self.presentationData.strings.Common_Search, contentNode: contentNode, cancel: { [weak self] in // MARK: NEXTGRAM
             if let requestDeactivateSearch = self?.requestDeactivateSearch {
                 requestDeactivateSearch()
             }
@@ -2446,7 +2447,11 @@ final class ChatListControllerNode: ASDisplayNode, ASGestureRecognizerDelegate {
                 return
             }
             
-            strongSelf.isSearchDisplayControllerActive = ChatListNavigationBar.ActiveSearch(isExternal: placeholderNode == nil)
+            // MARK: NEXTGRAM — A missing placeholder does not mean the field is in the tab bar.
+            strongSelf.isSearchDisplayControllerActive = ChatListNavigationBar.ActiveSearch(isExternal: searchBarIsExternal)
+            if placeholderNode == nil && !searchBarIsExternal {
+                strongSelf.requestNavigationBarLayout(transition: .immediate)
+            }
             
             strongSelf.searchDisplayController?.containerLayoutUpdated(containerLayout, navigationBarHeight: cleanNavigationBarHeight, transition: .immediate)
             strongSelf.searchDisplayController?.activate(insertSubnode: { [weak self] subnode, isSearchBar in

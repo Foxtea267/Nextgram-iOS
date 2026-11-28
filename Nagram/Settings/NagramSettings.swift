@@ -885,6 +885,9 @@ public final class NagramSettings {
     @NagramDefault("nagram.messageDoubleTapActionWithoutEditPermission", NagramSettings.messageDoubleTapSameAsUnified)
     public var messageDoubleTapActionWithoutEditPermission: String
     /// 资料页显示用户数字 ID（默认关 = 保持原生）
+    @NagramDefault("nextgram.modernProfileMusicCard", true)
+    public var modernProfileMusicCard: Bool
+
     @NagramDefault("nagram.showProfileId", false)
     public var showProfileId: Bool
 

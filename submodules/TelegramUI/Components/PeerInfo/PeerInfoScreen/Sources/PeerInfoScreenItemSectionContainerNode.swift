@@ -40,8 +40,11 @@ final class PeerInfoScreenItemSectionContainerNode: ASDisplayNode {
         self.topSeparatorNode.backgroundColor = presentationData.theme.list.itemBlocksSeparatorColor
         self.bottomSeparatorNode.backgroundColor = presentationData.theme.list.itemBlocksSeparatorColor
         
-        self.topSeparatorNode.isHidden = hasCorners
-        self.bottomSeparatorNode.isHidden = hasCorners
+        // MARK: NEXTGRAM — The standalone card draws and scales its own rounded surface.
+        let isMusicCard = items.first is NextgramProfileMusicItem
+        self.backgroundNode.isHidden = isMusicCard
+        self.topSeparatorNode.isHidden = hasCorners || isMusicCard
+        self.bottomSeparatorNode.isHidden = hasCorners || isMusicCard
         
         var contentHeight: CGFloat = 0.0
         var contentWithBackgroundHeight: CGFloat = 0.0

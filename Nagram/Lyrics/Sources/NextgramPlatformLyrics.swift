@@ -74,22 +74,16 @@ public enum NextgramOnlineLyrics {
     }
     private struct NetEaseArtist: Decodable { let code: Int; let artist: Artist? }
     private struct QQSearch: Decodable {
-        struct Result: Decodable {
-            struct Body: Decodable {
-                struct Songs: Decodable { let list: [QQSong]? }
-                let song: Songs?
-            }
-            struct Payload: Decodable { let body: Body? }
-            let code: Int
-            let data: Payload?
+        struct Payload: Decodable {
+            struct Songs: Decodable { let list: [QQSong]? }
+            let song: Songs?
         }
         let code: Int
-        let req_1: Result?
+        let data: Payload?
     }
     private struct QQSong: Decodable {
-        let mid: String?
-        let name: String?
-        let title: String?
+        let songmid: String?
+        let songname: String?
         let singer: [Artist]?
         let interval: Double?
     }
@@ -184,7 +178,7 @@ public enum NextgramOnlineLyrics {
             return .noMatch
         }
         guard !Task.isCancelled else { return .noMatch }
-        let providerKey = [.amll, .betterLyrics, .netease].contains(provider) ? provider.rawValue + "-2" : provider.rawValue
+        let providerKey = [.amll, .betterLyrics, .netease, .qqMusic].contains(provider) ? provider.rawValue + "-2" : provider.rawValue
         let key = "\(providerKey)\u{1}\(title)\u{1}\(artist)\u{1}\(Int(duration.rounded()))"
         let url = self.cacheURL(key)
         if !forceRefresh {
@@ -255,26 +249,48 @@ public enum NextgramOnlineLyrics {
 
     private static func qqMusic(title: String, artist: String, duration: Double, trace: LookupTrace) async throws -> NextgramLyrics? {
         let referer = "https://y.qq.com/"
-        let encodedQuery = String(decoding: try JSONEncoder().encode(title + " " + artist), as: UTF8.self)
-        let payload = #"{"req_1":{"param":{"num_per_page":12,"page_num":1,"query":\#(encodedQuery),"search_type":0},"module":"music.search.SearchCgiService","method":"DoSearchForQQMusicDesktop"}}"#
-        let data = try await NextgramLyricsHTTP.request(host: "u6.y.qq.com", path: "/cgi-bin/musicu.fcg",
-            query: [URLQueryItem(name: "format", value: "json"), URLQueryItem(name: "data", value: payload)], referer: referer)
+        let data = try await NextgramLyricsHTTP.request(host: "c.y.qq.com", path: "/soso/fcgi-bin/client_search_cp", query: [
+            URLQueryItem(name: "w", value: title + " " + artist), URLQueryItem(name: "p", value: "1"),
+            URLQueryItem(name: "n", value: "12"), URLQueryItem(name: "format", value: "json"),
+            URLQueryItem(name: "platform", value: "yqq")
+        ], referer: referer)
         let result = try JSONDecoder().decode(QQSearch.self, from: data)
-        guard result.code == 0, let response = result.req_1, response.code == 0 else { throw URLError(.badServerResponse) }
-        let songs = (response.data?.body?.song?.list ?? []).filter { song in
-            matches(title: title, artist: artist, duration: duration, foundTitle: song.title ?? song.name,
-                foundArtists: song.singer?.map(\.name), foundDuration: song.interval, trace: trace)
+        guard result.code == 0 else { throw URLError(.badServerResponse) }
+        let songs = (result.data?.song?.list ?? []).filter { song in
+            // The web search appends localised artist names in parentheses.
+            let names = song.singer?.map(\.name) ?? []
+            let artists = artistsMatch(artist, foundArtists: names) ? names : names.map { name in
+                guard name.hasSuffix(")"), let separator = name.range(of: " (", options: .backwards),
+                      name[separator.upperBound...].unicodeScalars.contains(where: { !$0.isASCII }) else { return name }
+                return String(name[..<separator.lowerBound])
+            }
+            return matches(title: title, artist: artist, duration: duration, foundTitle: song.songname,
+                foundArtists: artists, foundDuration: song.interval, trace: trace)
         }.sorted { abs(($0.interval ?? 0) - duration) < abs(($1.interval ?? 0) - duration) }
+        var best: NextgramLyrics?
+        var candidateError: Error?
         for song in songs.prefix(2) {
-            guard let mid = song.mid, !mid.isEmpty else { continue }
-            let data = try await NextgramLyricsHTTP.request(host: "c.y.qq.com", path: "/lyric/fcgi-bin/fcg_query_lyric_new.fcg", query: [
-                URLQueryItem(name: "songmid", value: mid), URLQueryItem(name: "format", value: "json"), URLQueryItem(name: "nobase64", value: "0")
-            ], referer: referer)
-            let response = try JSONDecoder().decode(QQLyrics.self, from: data)
-            if response.code == 0, let text = decodeQQ(response.lyric), let lyrics = NextgramLyrics.parse(text) {
-                return withTranslation(lyrics, text: decodeQQ(response.trans))
+            guard let mid = song.songmid, !mid.isEmpty else { continue }
+            do {
+                let data = try await NextgramLyricsHTTP.request(host: "c.y.qq.com", path: "/lyric/fcgi-bin/fcg_query_lyric_new.fcg", query: [
+                    URLQueryItem(name: "songmid", value: mid), URLQueryItem(name: "format", value: "json"), URLQueryItem(name: "nobase64", value: "0")
+                ], referer: referer)
+                let response = try JSONDecoder().decode(QQLyrics.self, from: data)
+                guard response.code == 0, let text = decodeQQ(response.lyric), let lyrics = NextgramLyrics.parse(text) else { continue }
+                if lyrics.isSynced, let end = lyrics.lines.last?.time, end > duration + 5.0 {
+                    trace(.timingMismatch)
+                    continue
+                }
+                let translated = withTranslation(lyrics, text: decodeQQ(response.trans))
+                if best.map({ translated.compareLookupQuality(to: $0) > 0 }) ?? true { best = translated }
+            } catch let error as NextgramLyricsHTTP.StatusError where error.code == 404 {
+            } catch {
+                try Task.checkCancellation()
+                candidateError = error
             }
         }
+        if let best { return best }
+        if let candidateError { throw candidateError }
         return nil
     }
 
@@ -305,7 +321,6 @@ public enum NextgramOnlineLyrics {
             return titleMatches && durationMatches
         }.sorted { abs(($0.duration ?? 0) / 1000.0 - duration) < abs(($1.duration ?? 0) / 1000.0 - duration) }
         var best: NextgramLyrics?
-        var bestTranslatedCount = 0
         var candidateError: Error?
         for song in songs.prefix(3) {
             var artists = song.artists ?? []
@@ -340,13 +355,12 @@ public enum NextgramOnlineLyrics {
                             trace(.timingMismatch)
                             continue
                         }
-                        let translatedCount = translated.lines.filter { $0.translation != nil }.count
-                        if best.map({ translated.lookupQuality > $0.lookupQuality ||
-                            (translated.lookupQuality == $0.lookupQuality && translatedCount > bestTranslatedCount) }) ?? true {
+                        if best.map({ translated.compareLookupQuality(to: $0) > 0 }) ?? true {
                             best = translated
-                            bestTranslatedCount = translatedCount
                         }
-                        if translated.lookupQuality == 6 { return translated }
+                        if translated.lookupQuality == 6 && translated.lines.allSatisfy({ $0.text.isEmpty || $0.translation != nil }) {
+                            return translated
+                        }
                     }
                     if response.nolyric == true, best == nil {
                         best = NextgramLyrics(lines: [], isSynced: false, instrumental: true)

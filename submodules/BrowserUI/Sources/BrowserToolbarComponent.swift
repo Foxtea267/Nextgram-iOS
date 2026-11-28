@@ -436,7 +436,7 @@ final class NavigationToolbarContentComponent: CombinedComponent {
                             action: {
                                 performAction.invoke(.openIn)
                             },
-                            accessibility: ComponentAccessibility(label: strings.InstantPage_OpenInBrowser("Safari").string)
+                            accessibility: ComponentAccessibility(label: strings.Chat_ContextMenu_OpenInBrowser) // MARK: NEXTGRAM
                         ).minSize(buttonSize),
                         availableSize: buttonSize,
                         transition: .easeInOut(duration: 0.2)

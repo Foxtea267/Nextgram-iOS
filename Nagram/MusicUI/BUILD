@@ -26,3 +26,10 @@ swift_library(
     ],
     visibility = ["//visibility:public"],
 )
+
+# The item conforms to the profile screen's internal list protocol.
+filegroup(
+    name = "ProfileMusicCardSources",
+    srcs = glob(["ProfileCard/*.swift"]),
+    visibility = ["//submodules/TelegramUI/Components/PeerInfo/PeerInfoScreen:__pkg__"],
+)

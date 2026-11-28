@@ -33,7 +33,7 @@ public enum NextgramSettingsIcons {
         case "Nagram.ExteraPlugins": return self.plugins
         case "Nagram.TranslationLLMSettings", "Nagram.Summary.Settings": return self.translation
         case "Nagram.STTSettings": return self.transcription
-        case "Nagram.AntiRecallRules", "Nagram.RegexFilters", "Nagram.InlineBotRules": return self.filters
+        case "Nagram.AntiRecallRules", "Nagram.RegexFilters", "Nagram.InlineBotRules", "Nagram.NotificationFilter": return self.filters
         case "Nagram.MessageMenu": return self.messageMenu
         case "Nagram.TelegramLatency", "Nagram.NotificationDiagnostics": return self.diagnostics
         case "Nagram.GroupProfileSettings": return self.profile

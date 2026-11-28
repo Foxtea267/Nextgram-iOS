@@ -372,6 +372,8 @@
 "Nagram.ConfirmCall.Video" = "確定發起視訊通話？";
 "Nagram.ConfirmCall.Audio" = "確定發起語音通話？";
 "Nagram.Section.Profile" = "個人資料";
+"Nextgram.ModernProfileMusicCard" = "新版個人資料音樂卡片";
+"Nextgram.UseOriginalProfileMusicStrip" = "使用原版音樂列";
 "Nagram.ShowProfileId" = "顯示使用者 ID";
 "Nagram.ShowDC" = "顯示資料中心";
 "Nagram.ShowRegDate" = "顯示註冊日期";
@@ -1124,6 +1126,7 @@
 "Nagram.HighRefreshRateScrolling" = "高更新率捲動";
 "Nagram.HighRefreshRateScrolling.Footer" = "拖動列表時也保持螢幕的最高更新率，而不只是放手後的滑動。在 ProMotion 螢幕上更流暢，但更耗電。";
 "Nagram.WebBrowser.InAppSafari" = "Safari（App 內）";
+"Nagram.WebBrowser.SystemDefault" = "系統預設瀏覽器";
 "Nagram.Update.Signing.ProfileRequired" = "憑證已儲存，請加入與此 App 和憑證相符的描述檔。";
 "Nagram.Update.Cache.Section" = "更新儲存空間";
 "Nagram.Update.Cache.Clear" = "清除已下載的更新";
@@ -1194,6 +1197,17 @@
 "Nagram.NotificationPolicy.Mode.default" = "預設";
 "Nagram.NotificationPolicy.Mode.silent" = "靜音";
 "Nagram.NotificationPolicy.Mode.off" = "關閉";
+"Nagram.NotificationFilter" = "僅通知所選內容";
+"Nagram.NotificationFilter.Hint" = "開啟後，此帳號只會提醒符合任一條件的訊息。不選任何條件會將全部訊息靜音。部分簽署版本仍會在通知中心保留靜音通知。";
+"Nagram.NotificationFilter.Replies" = "回覆我的訊息";
+"Nagram.NotificationFilter.Mentions" = "@ 我的訊息";
+"Nagram.NotificationFilter.Contacts" = "聯絡人傳來的訊息";
+"Nagram.NotificationFilter.Chats" = "指定對話";
+"Nagram.NotificationFilter.Keywords" = "自訂關鍵字";
+"Nagram.NotificationFilter.ChooseChats" = "選擇對話";
+"Nagram.NotificationFilter.AddKeyword" = "新增關鍵字";
+"Nagram.NotificationFilter.EditKeyword" = "編輯關鍵字";
+"Nagram.NotificationFilter.KeywordPlaceholder" = "輸入要比對的字詞或片語";
 "Nagram.MessageEditHistory.OpenImage" = "檢視儲存的圖片";
 "Nagram.Fonts.Title" = "字體";
 "Nagram.Fonts.InterfaceLatin" = "介面 · 西文";
@@ -1283,6 +1297,7 @@
 "Nagram.MusicPlayer.DiagnosticsWord" = "逐字";
 "Nagram.MusicPlayer.DiagnosticsLine" = "逐行";
 "Nagram.MusicPlayer.DiagnosticsPlain" = "純文字";
+"Nagram.MusicPlayer.DiagnosticsTranslations" = "翻譯 %d 行";
 "Nagram.MusicPlayer.DiagnosticsMissingMetadata" = "缺少有效的歌名、藝人或時長，未傳送請求。";
 "Nagram.MusicPlayer.DiagnosticsMemoryCache" = "命中記憶體快取";
 "Nagram.MusicPlayer.DiagnosticsDiskCache" = "命中本機快取";

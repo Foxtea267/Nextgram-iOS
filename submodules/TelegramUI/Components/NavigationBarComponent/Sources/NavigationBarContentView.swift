@@ -218,6 +218,7 @@ final class NavigationBarContentView: UIView {
                 isEnabled: button.isEnabled,
                 pressed: button.action,
                 contextAction: button.contextAction,
+                usesCustomPressFeedback: button.usesCustomPressFeedback, // MARK: NEXTGRAM
                 borrowsNode: self.borrowsNodes
             )),
             environment: {

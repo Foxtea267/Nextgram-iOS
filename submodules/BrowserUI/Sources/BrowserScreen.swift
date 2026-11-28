@@ -332,7 +332,7 @@ private final class BrowserScreenComponent: CombinedComponent {
                                             action: {
                                                 performAction.invoke(.openIn)
                                             },
-                                            accessibility: ComponentAccessibility(label: environment.strings.InstantPage_OpenInBrowser("Safari").string)
+                                            accessibility: ComponentAccessibility(label: environment.strings.Chat_ContextMenu_OpenInBrowser) // MARK: NEXTGRAM
                                         ).minSize(CGSize(width: 44.0, height: 44.0))
                                     )
                                 )
@@ -801,7 +801,15 @@ public class BrowserScreen: ViewController, MinimizableController {
                         }
                     }
                     if !processed {
-                        self.context.sharedContext.applicationBindings.openUrl(url)
+                        // MARK: NEXTGRAM — Use the same destination as the browser menu.
+                        let context = self.context
+                        let _ = (context.sharedContext.accountManager.sharedData(keys: [ApplicationSpecificSharedDataKeys.webBrowserSettings])
+                        |> take(1)
+                        |> deliverOnMainQueue).startStandalone(next: { sharedData in
+                            let settings = sharedData.entries[ApplicationSpecificSharedDataKeys.webBrowserSettings]?.get(WebBrowserSettings.self) ?? .defaultSettings
+                            let destination = preferredExternalWebDestination(context: context, url: url, browserIdentifier: settings.defaultWebBrowser)
+                            context.sharedContext.applicationBindings.openUrl(destination.url)
+                        })
                     }
                 case .openSettings:
                     self.openSettings()
@@ -1297,26 +1305,9 @@ public class BrowserScreen: ViewController, MinimizableController {
                     }
                 )
                 
-                var defaultWebBrowser: String? = settings.defaultWebBrowser
-                if defaultWebBrowser == nil || defaultWebBrowser == "inApp" || defaultWebBrowser == "inAppSafari" {
-                    defaultWebBrowser = "safari"
-                }
-                
-                let url = contentState.url
-                let openInOptions = availableOpenInOptions(context: self.context, item: .url(url: url))
-                let openInTitle: String
-                let openInUrl: String
-                if let option = openInOptions.first(where: { $0.identifier == defaultWebBrowser }) {
-                    openInTitle = option.title
-                    if case let .openUrl(url) = option.action() {
-                        openInUrl = url
-                    } else {
-                        openInUrl = url
-                    }
-                } else {
-                    openInTitle = "Safari"
-                    openInUrl = url
-                }
+                // MARK: NEXTGRAM
+                let openInDestination = preferredExternalWebDestination(context: self.context, url: contentState.url, browserIdentifier: settings.defaultWebBrowser)
+                let openInTitle = openInDestination.browserTitle.map { self.presentationData.strings.InstantPage_OpenInBrowser($0).string } ?? self.presentationData.strings.Chat_ContextMenu_OpenInBrowser
                 
                 let canOpenIn = !(self.contentState?.url.hasPrefix("tonsite") ?? false)
                 let toolbarMode = self.toolbarMode
@@ -1353,9 +1344,9 @@ public class BrowserScreen: ViewController, MinimizableController {
                 
                 if toolbarMode != .markdown && [.webPage, .instantPage].contains(contentState.contentType) {
                     if !layout.metrics.isTablet && canOpenIn {
-                        items.append(.action(ContextMenuActionItem(text: self.presentationData.strings.InstantPage_OpenInBrowser(openInTitle).string, icon: { theme in return generateTintedImage(image: UIImage(bundleImageName: "Chat/Context Menu/Browser"), color: theme.contextMenu.primaryColor) }, action: { [weak self] (controller, action) in
+                        items.append(.action(ContextMenuActionItem(text: openInTitle, icon: { theme in return generateTintedImage(image: UIImage(bundleImageName: "Chat/Context Menu/Browser"), color: theme.contextMenu.primaryColor) }, action: { [weak self] (controller, action) in // MARK: NEXTGRAM
                             if let self {
-                                self.context.sharedContext.applicationBindings.openUrl(openInUrl)
+                                self.context.sharedContext.applicationBindings.openUrl(openInDestination.url) // MARK: NEXTGRAM
                             }
                             action(.default)
                         })))

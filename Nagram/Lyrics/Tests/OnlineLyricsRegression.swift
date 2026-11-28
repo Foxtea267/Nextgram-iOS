@@ -43,6 +43,21 @@ private final class LyricsProtocol: URLProtocol {
             default: fatalError("Unexpected NetEase request")
             }
         }
+        if self.request.url?.host == "c.y.qq.com" {
+            if self.request.url?.path == "/soso/fcgi-bin/client_search_cp" {
+                body = ["code": 0, "data": ["song": ["list": [
+                    ["songmid": "original", "songname": Self.title, "interval": 200,
+                     "singer": [["name": "Singer A (别名)"], ["name": "Singer B"]]],
+                    ["songmid": "translated", "songname": Self.title, "interval": 201,
+                     "singer": [["name": "Singer A"], ["name": "Singer B"]]]
+                ]]]]
+            } else {
+                let translated = URLComponents(url: self.request.url!, resolvingAgainstBaseURL: false)?.queryItems?
+                    .contains(URLQueryItem(name: "songmid", value: "translated")) == true
+                body = ["code": 0, "lyric": Data("[00:01.00]First line\n[00:03.00]Second line".utf8).base64EncodedString(),
+                        "trans": translated ? Data("[00:01.00]第一行\n[00:03.00]第二行".utf8).base64EncodedString() : ""]
+            }
+        }
         if self.request.url?.host == "lyrics.kugou.com" {
             if self.request.url?.path == "/search" {
                 body = ["status": 200, "candidates": [[
@@ -100,7 +115,7 @@ private struct Regression {
             .appendingPathComponent("NextgramOnlineLyrics-v1").appendingPathComponent(name)
         defer {
             try? FileManager.default.removeItem(at: cache)
-            for provider in ["netease-2", "kugou", "betterLyrics-2"] {
+            for provider in ["netease-2", "qqMusic-2", "kugou", "betterLyrics-2"] {
                 let providerKey = key.replacingOccurrences(of: "lrclib\u{1}", with: provider + "\u{1}")
                 let providerName = SHA256.hash(data: Data(providerKey.utf8)).map { String(format: "%02x", $0) }.joined() + ".json"
                 try? FileManager.default.removeItem(at: cache.deletingLastPathComponent().appendingPathComponent(providerName))
@@ -151,6 +166,11 @@ private struct Regression {
             fatalError("Expected the richer NetEase edition with aligned translations after the first candidate falls back to LRC")
         }
         LyricsProtocol.neteaseFixture = false
+        let qq = await self.diagnostics(.qqMusic, title: title)
+        guard case let .found(qqLyrics) = qq.result, qqLyrics.lines.map(\.translation) == ["第一行", "第二行"],
+              qq.events.contains(where: { if case .candidate(_, _, 200, .match) = $0 { return true }; return false }) else {
+            fatalError("Expected QQ Music to use the matching bilingual result after the first edition returned only original lyrics")
+        }
         let kugou = await self.diagnostics(.kugou, title: title)
         guard case let .found(kugouLyrics) = kugou.result, kugouLyrics.lines.first?.text == "KuGou fixture", kugouLyrics.isSynced else {
             fatalError("KuGou LRC parsing failed")
@@ -172,7 +192,7 @@ private struct Regression {
             fatalError("Expected synchronized lyrics from fallback search for primary artist")
         }
         print("PASS: cache hit, forced retry, failure retention, 404/500 distinction, artist separators/order, version/duration rejection, word timing round-trip, NetEase title/artist alias resolution")
-        print("PASS: network diagnostics, rejected candidate details, KuGou LRC and Better Lyrics TTML")
+        print("PASS: QQ bilingual candidate preference, network diagnostics, rejected candidate details, KuGou LRC and Better Lyrics TTML")
     }
     static func lookup(_ title: String, refresh: Bool = false) async -> NextgramLyricsLookupResult {
         await NextgramOnlineLyrics.lookup(provider: .lrclib, title: title, artist: "Singer A & Singer B", duration: 200, forceRefresh: refresh)

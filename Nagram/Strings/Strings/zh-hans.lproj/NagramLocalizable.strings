@@ -372,6 +372,8 @@
 "Nagram.ConfirmCall.Video" = "确定发起视频通话？";
 "Nagram.ConfirmCall.Audio" = "确定发起语音通话？";
 "Nagram.Section.Profile" = "资料页";
+"Nextgram.ModernProfileMusicCard" = "新版个人资料音乐卡片";
+"Nextgram.UseOriginalProfileMusicStrip" = "使用原版音乐条";
 "Nagram.ShowProfileId" = "显示用户 ID";
 "Nagram.ShowDC" = "显示数据中心";
 "Nagram.ShowRegDate" = "显示注册日期";
@@ -1125,6 +1127,7 @@
 "Nagram.HighRefreshRateScrolling" = "高刷新率滚动";
 "Nagram.HighRefreshRateScrolling.Footer" = "拖动列表时也保持屏幕的最高刷新率，而不只是松手后的滑动。在 ProMotion 屏幕上更流畅，但更耗电。";
 "Nagram.WebBrowser.InAppSafari" = "Safari（应用内）";
+"Nagram.WebBrowser.SystemDefault" = "系统默认浏览器";
 "Nagram.Update.Signing.ProfileRequired" = "证书已保存，请添加与此应用和证书匹配的描述文件。";
 "Nagram.Update.Cache.Section" = "更新存储";
 "Nagram.Update.Cache.Clear" = "清理已下载的更新";
@@ -1194,6 +1197,17 @@
 "Nagram.NotificationPolicy.Mode.default" = "默认";
 "Nagram.NotificationPolicy.Mode.silent" = "静音";
 "Nagram.NotificationPolicy.Mode.off" = "关闭";
+"Nagram.NotificationFilter" = "仅通知所选内容";
+"Nagram.NotificationFilter.Hint" = "开启后，此账号只提醒符合任一条件的消息。不选任何条件会静音全部消息。部分签名版本仍会在通知中心保留静默通知。";
+"Nagram.NotificationFilter.Replies" = "回复我的消息";
+"Nagram.NotificationFilter.Mentions" = "@ 我的消息";
+"Nagram.NotificationFilter.Contacts" = "联系人发来的消息";
+"Nagram.NotificationFilter.Chats" = "指定对话";
+"Nagram.NotificationFilter.Keywords" = "自定义关键词";
+"Nagram.NotificationFilter.ChooseChats" = "选择对话";
+"Nagram.NotificationFilter.AddKeyword" = "添加关键词";
+"Nagram.NotificationFilter.EditKeyword" = "编辑关键词";
+"Nagram.NotificationFilter.KeywordPlaceholder" = "输入要匹配的词或短语";
 "Nagram.MessageEditHistory.OpenImage" = "查看保存的图片";
 "Nagram.Fonts.Title" = "字体";
 "Nagram.Fonts.InterfaceLatin" = "界面 · 西文";
@@ -1283,6 +1297,7 @@
 "Nagram.MusicPlayer.DiagnosticsWord" = "逐字";
 "Nagram.MusicPlayer.DiagnosticsLine" = "逐行";
 "Nagram.MusicPlayer.DiagnosticsPlain" = "纯文本";
+"Nagram.MusicPlayer.DiagnosticsTranslations" = "翻译 %d 行";
 "Nagram.MusicPlayer.DiagnosticsMissingMetadata" = "缺少有效的歌名、艺人或时长，未发送请求。";
 "Nagram.MusicPlayer.DiagnosticsMemoryCache" = "命中内存缓存";
 "Nagram.MusicPlayer.DiagnosticsDiskCache" = "命中本地缓存";

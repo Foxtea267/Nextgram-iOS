@@ -713,7 +713,7 @@ public final class NextgramMusicPlayerView: UIView, UIGestureRecognizerDelegate 
         var red: CGFloat = 0, green: CGFloat = 0, blue: CGFloat = 0, alpha: CGFloat = 0
         base.getRed(&red, green: &green, blue: &blue, alpha: &alpha)
         let surface = gradient ? UIColor(red: red * 0.24, green: green * 0.24, blue: blue * 0.24, alpha: 1.0) : base
-        self.backgroundColor = surface
+        self.backgroundColor = surface.withAlphaComponent(1.0)
         // Exteraless' tonal gradient: primary-container tint fades into the surface at 70% height.
         CATransaction.begin()
         CATransaction.setDisableActions(true)
@@ -1161,7 +1161,15 @@ public final class NextgramMusicPlayerView: UIView, UIGestureRecognizerDelegate 
             self.updateLyricsView()
             return
         }
-        if cached != nil && !forceRefresh { return }
+        let onlineSources = self.lyricsSourceOverride.map { [$0] } ?? self.settings.lyricsSources
+        if let cached, !forceRefresh {
+            // A track can be switched away from while the remaining sources are still searching.
+            if !self.settings.onlineLyricsEnabled || cached.localOrigin == "DiagnosticsImported" || cached.attempts.count == onlineSources.count {
+                return
+            }
+            self.reusedPlayerLyrics = false
+            self.lyricsAttempts = []
+        }
         let request = self.lyricsRequest
         if let override = self.lyricsSourceOverride, self.settings.onlineLyricsEnabled {
             self.loadOnlineLyrics(request: request, sources: [override], forceRefresh: forceRefresh)
@@ -1191,7 +1199,7 @@ public final class NextgramMusicPlayerView: UIView, UIGestureRecognizerDelegate 
                 self.updateLyricsView()
                 self.embeddedLoader.load(context: context, file: file) { [weak self] text in
                     guard let self, self.lyricsRequest == request, let text, let lyrics = NextgramLyrics.parse(text) else { return }
-                    if let current = self.lyrics, current.lookupQuality > lyrics.lookupQuality { return }
+                    if let current = self.lyrics, lyrics.compareLookupQuality(to: current) <= 0 { return }
                     self.lyrics = lyrics
                     self.activeLyricsSource = nil
                     self.localLyricsOrigin = "DiagnosticsEmbedded"
@@ -1214,7 +1222,7 @@ public final class NextgramMusicPlayerView: UIView, UIGestureRecognizerDelegate 
         self.updateLyricsView()
         self.updateLyricsDiagnostics()
         self.onlineTask = Task { @MainActor [weak self] in
-            var match: (source: NextgramLyricsSource, lyrics: NextgramLyrics, priority: Int)?
+            var match: (lyrics: NextgramLyrics, priority: Int)?
             var manualFailure: String?
             await withTaskGroup(of: (Int, LyricsAttempt).self) { group in
                 for (priority, source) in sources.enumerated() {
@@ -1234,8 +1242,19 @@ public final class NextgramMusicPlayerView: UIView, UIGestureRecognizerDelegate 
                     self.lyricsAttempts.append(attempt)
                     switch attempt.result {
                     case let .found(lyrics):
-                        if match.map({ lyrics.lookupQuality > $0.lyrics.lookupQuality || (lyrics.lookupQuality == $0.lyrics.lookupQuality && priority < $0.priority) }) ?? true {
-                            match = (attempt.source, lyrics, priority)
+                        if match.map({
+                            let quality = lyrics.compareLookupQuality(to: $0.lyrics)
+                            return quality > 0 || (quality == 0 && priority < $0.priority)
+                        }) ?? true {
+                            match = (lyrics, priority)
+                            if self.lyrics.map({ lyrics.compareLookupQuality(to: $0) >= 0 }) ?? true {
+                                self.activeLyricsSource = attempt.source
+                                self.localLyricsOrigin = nil
+                                self.lyrics = lyrics
+                                self.lyricsPlaceholder = self.string(lyrics.instrumental ? "Instrumental" : "NoLyrics")
+                                self.rememberLyrics()
+                                self.updateLyricsView()
+                            }
                         }
                     case .unavailable where attempt.source == manualSource:
                         if case .networkError? = attempt.events.last { manualFailure = "SourceUnavailable" }
@@ -1247,17 +1266,12 @@ public final class NextgramMusicPlayerView: UIView, UIGestureRecognizerDelegate 
             }
             guard !Task.isCancelled, let self, self.lyricsRequest == request else { return }
             self.onlineTask = nil
-            let embedded = self.localLyricsOrigin == "DiagnosticsEmbedded" ? self.lyrics : nil
-            if let (source, lyrics, _) = match, embedded.map({ lyrics.lookupQuality > $0.lookupQuality }) ?? true {
-                self.activeLyricsSource = source
-                self.localLyricsOrigin = nil
-                self.lyrics = lyrics
-                self.lyricsPlaceholder = self.string(lyrics.instrumental ? "Instrumental" : "NoLyrics")
-                self.rememberLyrics()
-            } else {
+            if self.lyrics == nil {
                 self.lyricsPlaceholder = self.string(manualFailure ?? (manualSource == nil ? "NoLyrics" : "SourceNoMatch"))
-                self.rememberLyrics()
+            } else {
+                self.lyricsPlaceholder = self.string(self.lyrics?.instrumental == true ? "Instrumental" : "NoLyrics")
             }
+            self.rememberLyrics()
             self.updateLyricsView()
             self.updateMenu()
             self.updateLyricsDiagnostics()
@@ -1345,7 +1359,9 @@ public final class NextgramMusicPlayerView: UIView, UIGestureRecognizerDelegate 
             if lyrics.instrumental { return self.string("Instrumental") }
             let timedWords = lyrics.lines.contains(where: { !$0.words.isEmpty })
             let format = self.string(timedWords ? "DiagnosticsWord" : (lyrics.isSynced ? "DiagnosticsLine" : "DiagnosticsPlain"))
-            return String(format: self.string("DiagnosticsFound"), format, lyrics.lines.count)
+            let summary = String(format: self.string("DiagnosticsFound"), format, lyrics.lines.count)
+            let translation = String(format: self.string("DiagnosticsTranslations"), lyrics.translatedLineCount)
+            return summary + " · " + translation
         }
     }
 

@@ -613,13 +613,15 @@ public final class NavigationBarComponent: Component {
             // An animated change of the capsules' items in place (Edit <-> Done, the back button giving way to edit
             // mode) animates as iOS 27's glass does, on the bar's own capsules: see `startInPlaceChange`.
             // A badge is not an item change: the back button animates its own.
+            // MARK: NEXTGRAM
+            let customLeftPress = [component.primaryContent, component.secondaryContent].contains { $0?.leftButton?.usesCustomPressFeedback == true }
             var inPlaceLeft = false
             var inPlaceRight = Set<Int>()
             // Whether a right pill comes or goes in place, merging with its neighbour.
             var inPlaceRightPillCountChanges = false
             if let previousPrimary = previousComponent?.primaryContent, let primary = component.primaryContent, component.secondaryContent == nil, previousComponent?.secondaryContent == nil, component.sideColumnLength == nil, previousComponent?.sideColumnLength == nil, !self.plattersDetached {
                 if !transition.animation.isImmediate {
-                    inPlaceLeft = previousPrimary.back != primary.back || navigationBarCapsuleItemsDiffer(previousPrimary.leftButton.map { [$0] } ?? [], primary.leftButton.map { [$0] } ?? [])
+                    inPlaceLeft = !customLeftPress && previousPrimary.leftButton?.usesCustomPressFeedback != true && (previousPrimary.back != primary.back || navigationBarCapsuleItemsDiffer(previousPrimary.leftButton.map { [$0] } ?? [], primary.leftButton.map { [$0] } ?? [])) // MARK: NEXTGRAM
                     // UIKit's sections change apart, compared by index from the edge.
                     let previousSections = navigationBarButtonPlacement(leftButton: previousPrimary.leftButton, rightButtons: previousPrimary.rightButtons, hasBack: previousPrimary.back != nil, columnLength: nil).rowRightSections
                     let sections = navigationBarButtonPlacement(leftButton: primary.leftButton, rightButtons: primary.rightButtons, hasBack: primary.back != nil, columnLength: nil).rowRightSections
@@ -824,7 +826,7 @@ public final class NavigationBarComponent: Component {
                     self.retargetInPlace(inPlace, frame: leftButtonsContainerFrame, tintColor: leftCapsuleTintColor, isDark: component.theme.overallDarkAppearance, transition: transition)
                 } else {
                     leftButtonsBackgroundContainerTransition.setFrame(view: leftButtonsBackgroundContainer, frame: leftButtonsContainerFrame)
-                    leftButtonsBackgroundContainer.update(size: leftButtonsContainerFrame.size, cornerRadius: leftButtonsContainerFrame.height * 0.5, isDark: component.theme.overallDarkAppearance, tintColor: leftCapsuleTintColor, isInteractive: true, transition: leftButtonsBackgroundContainerTransition)
+                    leftButtonsBackgroundContainer.update(size: leftButtonsContainerFrame.size, cornerRadius: leftButtonsContainerFrame.height * 0.5, isDark: component.theme.overallDarkAppearance, tintColor: leftCapsuleTintColor, isInteractive: !customLeftPress, transition: leftButtonsBackgroundContainerTransition) // MARK: NEXTGRAM
                     leftButtonsBackgroundContainerTransition.setFrame(view: self.leftButtonsContainer, frame: CGRect(origin: CGPoint(), size: leftButtonsContainerFrame.size))
                 }
                 // A menu from any of its buttons morphs the whole capsule, as UIKit's does with a section of several items.

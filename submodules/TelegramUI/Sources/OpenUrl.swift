@@ -311,23 +311,9 @@ private func handleInternetUrl(
                 } else if localSettings.defaultWebBrowser == nagramInAppSafariBrowserIdentifier, nagramPresentInAppSafari(url: parsedUrl, window: navigationController?.view.window, barTintColor: presentationData.theme.rootController.navigationBar.opaqueBackgroundColor, controlTintColor: presentationData.theme.rootController.navigationBar.accentTextColor) {
                     // MARK: NAGRAM — "Safari (In-App)"; other schemes fall through to the external browser below.
                 } else {
-                    // MARK: NAGRAM — hand external browsers the scheme-normalized URL; a bare
-                    // "example.com" becomes "googlechrome:example.com" / "firefox://open-url?url=example.com".
-                    let targetUrl = parsedUrl.absoluteString
-                    let openInOptions = availableOpenInOptions(context: context, item: .url(url: targetUrl))
-                    var defaultWebBrowser = localSettings.defaultWebBrowser
-                    if defaultWebBrowser == nil || defaultWebBrowser == "inApp" || defaultWebBrowser == "inAppSafari" {
-                        defaultWebBrowser = "safari"
-                    }
-                    if let option = openInOptions.first(where: { $0.identifier == defaultWebBrowser }) {
-                        if case let .openUrl(openInUrl) = option.action() {
-                            context.sharedContext.applicationBindings.openUrl(openInUrl)
-                        } else {
-                            context.sharedContext.applicationBindings.openUrl(targetUrl)
-                        }
-                    } else {
-                        context.sharedContext.applicationBindings.openUrl(targetUrl)
-                    }
+                    // MARK: NEXTGRAM
+                    let destination = preferredExternalWebDestination(context: context, url: parsedUrl.absoluteString, browserIdentifier: localSettings.defaultWebBrowser)
+                    context.sharedContext.applicationBindings.openUrl(destination.url)
                 }
             })
         }

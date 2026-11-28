@@ -3492,6 +3492,11 @@ private func extractAccountManagerState(records: AccountRecordsView<TelegramAcco
     
     @available(iOS 10.0, *)
     func userNotificationCenter(_ center: UNUserNotificationCenter, willPresent notification: UNNotification, withCompletionHandler completionHandler: @escaping (UNNotificationPresentationOptions) -> Void) {
+        // MARK: NEXTGRAM — Keep filtered pushes from other accounts quiet in the foreground.
+        if notification.request.content.userInfo[NextgramNotificationFilter.suppressedPushKey] as? Bool == true {
+            completionHandler([])
+            return
+        }
         // MARK: NEXTGRAM — Test alerts must be visible even while the current account is open.
         if notification.request.identifier.hasPrefix("nextgram-test-") {
             completionHandler([.banner, .list, .sound])

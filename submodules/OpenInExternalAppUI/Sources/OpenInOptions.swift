@@ -86,6 +86,16 @@ public func availableOpenInOptions(context: AccountContext, item: OpenInItem) ->
     }
 }
 
+// MARK: NEXTGRAM — Pass the original URL to iOS when there is no available external browser override.
+public func preferredExternalWebDestination(context: AccountContext, url: String, browserIdentifier: String?) -> (browserTitle: String?, url: String) {
+    if let browserIdentifier,
+       let option = availableOpenInOptions(context: context, item: .url(url: url)).first(where: { $0.identifier == browserIdentifier }),
+       case let .openUrl(openUrl) = option.action() {
+        return (option.title, openUrl)
+    }
+    return (nil, url)
+}
+
 private func allOpenInOptions(context: AccountContext, item: OpenInItem) -> [OpenInOption] {
     var options: [OpenInOption] = []
     switch item {

@@ -140,6 +140,7 @@ extension NavigationBarComponent {
         /// The corner radius of the button's glass when it has a pill of its own (a forum's square avatar); nil: a
         /// circle. Navigation transitions still morph it as a circle.
         public let glassCornerRadius: CGFloat?
+        public let usesCustomPressFeedback: Bool // MARK: NEXTGRAM
         public let action: (UIView) -> Void
         public let contextAction: ((UIView, ContextGesture?) -> Void)?
         /// VoiceOver value: a state the button shows only as its icon (the chat list's proxy shield).
@@ -147,9 +148,10 @@ extension NavigationBarComponent {
         /// VoiceOver label of an icon the bar does not know (a screen's own glyph); standard glyphs are named by the bar.
         public let accessibilityLabel: String?
 
-        public init(id: AnyHashable, content: Content, isEnabled: Bool = true, tint: Tint = .generic, overflow: OverflowInfo? = nil, requiresOwnSection: Bool = false, staysInRow: Bool = false, glassCornerRadius: CGFloat? = nil, action: @escaping (UIView) -> Void, contextAction: ((UIView, ContextGesture?) -> Void)? = nil, accessibilityValue: String? = nil, accessibilityLabel: String? = nil) {
+        public init(id: AnyHashable, content: Content, isEnabled: Bool = true, tint: Tint = .generic, overflow: OverflowInfo? = nil, requiresOwnSection: Bool = false, staysInRow: Bool = false, glassCornerRadius: CGFloat? = nil, usesCustomPressFeedback: Bool = false, action: @escaping (UIView) -> Void, contextAction: ((UIView, ContextGesture?) -> Void)? = nil, accessibilityValue: String? = nil, accessibilityLabel: String? = nil) { // MARK: NEXTGRAM
             self.id = id
             self.glassCornerRadius = glassCornerRadius
+            self.usesCustomPressFeedback = usesCustomPressFeedback // MARK: NEXTGRAM
             self.content = content
             self.isEnabled = isEnabled
             self.tint = tint
@@ -163,7 +165,7 @@ extension NavigationBarComponent {
         }
 
         public func withOverflow(_ overflow: OverflowInfo?) -> Button {
-            return Button(id: self.id, content: self.content, isEnabled: self.isEnabled, tint: self.tint, overflow: overflow, requiresOwnSection: self.requiresOwnSection, staysInRow: self.staysInRow, glassCornerRadius: self.glassCornerRadius, action: self.action, contextAction: self.contextAction, accessibilityValue: self.accessibilityValue, accessibilityLabel: self.accessibilityLabel)
+            return Button(id: self.id, content: self.content, isEnabled: self.isEnabled, tint: self.tint, overflow: overflow, requiresOwnSection: self.requiresOwnSection, staysInRow: self.staysInRow, glassCornerRadius: self.glassCornerRadius, usesCustomPressFeedback: self.usesCustomPressFeedback, action: self.action, contextAction: self.contextAction, accessibilityValue: self.accessibilityValue, accessibilityLabel: self.accessibilityLabel) // MARK: NEXTGRAM
         }
 
         /// Actions are not compared: they are recreated on every update.
@@ -189,7 +191,7 @@ extension NavigationBarComponent {
             if lhs.staysInRow != rhs.staysInRow {
                 return false
             }
-            if lhs.glassCornerRadius != rhs.glassCornerRadius {
+            if lhs.glassCornerRadius != rhs.glassCornerRadius || lhs.usesCustomPressFeedback != rhs.usesCustomPressFeedback { // MARK: NEXTGRAM
                 return false
             }
             if lhs.accessibilityLabel != rhs.accessibilityLabel {

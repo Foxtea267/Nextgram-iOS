@@ -5,7 +5,7 @@ swift_library(
     module_name = "PeerInfoScreen",
     srcs = glob([
         "Sources/**/*.swift",
-    ]),
+    ]) + ["//Nagram/MusicUI:ProfileMusicCardSources"],  # MARK: NEXTGRAM
     copts = [
         "-warnings-as-errors",
     ],

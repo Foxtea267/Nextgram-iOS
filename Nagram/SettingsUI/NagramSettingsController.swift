@@ -448,6 +448,7 @@ private func nagramGroups(
     latencyTestAction: @escaping () -> Void,
     setLocalNotificationFallbackEnabled: @escaping (Bool) -> Void,
     notificationDiagnosticsAction: @escaping () -> Void,
+    notificationFilterAction: @escaping () -> Void,
     bottomBarLayoutAction: @escaping () -> Void,
     fontsAction: @escaping () -> Void,
     nameDisplayOrder: @escaping () -> PresentationPersonNameOrder = { .firstLast },
@@ -758,6 +759,7 @@ private func nagramGroups(
             .toggle(titleKey: "Nagram.FixLinkPreviews", get: { NagramSettings.shared.fixLinkPreviews }, set: { NagramSettings.shared.fixLinkPreviews = $0 }),
         ]),
         NagramGroup(tab: .appearance, headerKey: "Nagram.Section.Profile", footerKey: nil, rows: [
+            .toggle(titleKey: "Nextgram.ModernProfileMusicCard", get: { NagramSettings.shared.modernProfileMusicCard }, set: { NagramSettings.shared.modernProfileMusicCard = $0 }),
             .toggle(titleKey: "Nagram.ShowProfileId", get: { NagramSettings.shared.showProfileId }, set: { NagramSettings.shared.showProfileId = $0 }),
             .toggle(titleKey: "Nagram.ProfileOpensMutualGroups", get: { NagramSettings.shared.profileOpensMutualGroups }, set: { NagramSettings.shared.profileOpensMutualGroups = $0 }),
             .toggle(titleKey: "Nagram.ShowDC", get: { NagramSettings.shared.showDC }, set: { NagramSettings.shared.showDC = $0 }),
@@ -776,6 +778,7 @@ private func nagramGroups(
             .toggle(titleKey: "Nagram.DisableContactSyncToPhoneByDefault", get: { NagramSettings.shared.disableContactSyncToPhoneByDefault }, set: { NagramSettings.shared.disableContactSyncToPhoneByDefault = $0 }),
         ]),
         NagramGroup(tab: .notifications, headerKey: "Nagram.Section.Notifications", footerKey: "Nagram.LocalNotificationFallback.Footer", rows: [
+            .navigation(titleKey: "Nagram.NotificationFilter", action: notificationFilterAction),
             .choice(titleKey: "Nagram.NotificationPolicy.Pin", prefix: "Nagram.NotificationPolicy.Mode", options: NextgramNotificationMode.allCases.map(\.rawValue), current: { NextgramNotificationPolicy.mode(for: "pin").rawValue }, set: { NextgramNotificationPolicy.setMode(NextgramNotificationMode(rawValue: $0) ?? .default, for: "pin") }),
             .choice(titleKey: "Nagram.NotificationPolicy.Mention", prefix: "Nagram.NotificationPolicy.Mode", options: NextgramNotificationMode.allCases.map(\.rawValue), current: { NextgramNotificationPolicy.mode(for: "mention").rawValue }, set: { NextgramNotificationPolicy.setMode(NextgramNotificationMode(rawValue: $0) ?? .default, for: "mention") }),
             .choice(titleKey: "Nagram.NotificationPolicy.Reply", prefix: "Nagram.NotificationPolicy.Mode", options: NextgramNotificationMode.allCases.map(\.rawValue), current: { NextgramNotificationPolicy.mode(for: "reply").rawValue }, set: { NextgramNotificationPolicy.setMode(NextgramNotificationMode(rawValue: $0) ?? .default, for: "reply") }),
@@ -827,6 +830,10 @@ private struct NagramSubpageSearchRows {
 
 private func nagramSubpageSearchRows(parentTitleKey: String) -> NagramSubpageSearchRows? {
     switch parentTitleKey {
+    case "Nagram.NotificationFilter":
+        return NagramSubpageSearchRows(rows: NextgramNotificationFilterRule.allCases.map { (key: $0.rawValue, titleKey: $0.titleKey) }, makeController: { context, key in
+            nextgramNotificationFilterController(context: context, focusOnRow: key)
+        })
     case "Nagram.MessageMenu":
         return NagramSubpageSearchRows(rows: NagramSettings.shared.messageMenuItemOrder.map { (key: $0.rawValue, titleKey: "Nagram.MessageMenu.Item.\($0.rawValue)") }, makeController: { context, key in
             nagramMessageMenuSettingsController(context: context, focusOnRow: key)
@@ -863,6 +870,8 @@ private func nagramSearchAlternates(titleKey: String, title: String, key: String
         }
     }
     switch titleKey {
+    case "Nagram.NotificationFilter":
+        values += NextgramNotificationFilterRule.allCases.flatMap { rule in locales.map { ngI18n(rule.titleKey, $0) } }
     case "Nagram.MusicPlayerModernUI":
         values += ["音乐播放器", "音樂播放器", "Music Player"]
     case "Nagram.About":
@@ -891,6 +900,7 @@ public func nagramSettingsSearchEntries(lang: String) -> [NagramSettingsSearchEn
         latencyTestAction: {},
         setLocalNotificationFallbackEnabled: { _ in },
         notificationDiagnosticsAction: {},
+        notificationFilterAction: {},
         bottomBarLayoutAction: {},
         fontsAction: {},
         appIconsAction: {},
@@ -1245,6 +1255,8 @@ public func nagramSettingsController(context: AccountContext, deepLinkPath: Stri
         nagramPresentNotificationDiagnostics(context: context, present: { controller in
             presentControllerImpl?(controller, nil)
         })
+    }, notificationFilterAction: {
+        pushControllerImpl?(nextgramNotificationFilterController(context: context))
     }, bottomBarLayoutAction: {
         pushControllerImpl?(nagramBottomBarSettingsController(context: context))
     }, fontsAction: {
