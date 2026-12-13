@@ -12,6 +12,7 @@ swift_library(
         "-warnings-as-errors",
     ],
     deps = [
+        "//Nagram/SensitiveMedia:NagramSensitiveMedia",  # MARK: NAGRAM
         "//submodules/SSignalKit/SwiftSignalKit:SwiftSignalKit",
         "//submodules/AsyncDisplayKit:AsyncDisplayKit",
         "//submodules/ComponentFlow",
@@ -25,7 +26,6 @@ swift_library(
         "//submodules/TelegramStringFormatting:TelegramStringFormatting",
         "//submodules/PhotoResources:PhotoResources",
         "//submodules/RadialStatusNode:RadialStatusNode",
-        "//submodules/ShareController:ShareController",
         "//submodules/TelegramUI/Components/GlassControls",
         "//submodules/AppBundle:AppBundle",
         "//submodules/LegacyComponents:LegacyComponents",

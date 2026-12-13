@@ -1,4 +1,5 @@
 import Foundation
+import NagramSettings // MARK: NAGRAM
 import Postbox
 internal import TelegramApi
 import SwiftSignalKit
@@ -517,6 +518,12 @@ func _internal_fetchAndUpdateCachedPeerData(accountPeerId: PeerId, peerId rawPee
                                             .withUpdatedNote(mappedNote)
                                             .withUpdatedWalletCard(userFullData.walletCard.map(WalletCard.init(apiCard:)))
                                             .withUpdatedShareTheme(userFullData.shareTheme.flatMap(TelegramShareTheme.init(apiShareTheme:)) ?? .default)
+                                            #if TELEGRAM_BOT_PROFILE_WIDGET_API
+                                            .withUpdatedBotProfileWidget(userFullData.botProfileWidget.map(BotProfileWidget.init(apiWidget:)))
+                                            #else
+                                            // Parked: a widget cached before is dropped at the next refresh.
+                                            .withUpdatedBotProfileWidget(nil)
+                                            #endif
                                             .withUpdatedBotManagerId(botManagerId.flatMap { PeerId(namespace: Namespaces.Peer.CloudUser, id: PeerId.Id._internalFromInt64Value($0)) })
                                 }
                             })
@@ -693,7 +700,12 @@ func _internal_fetchAndUpdateCachedPeerData(accountPeerId: PeerId, peerId rawPee
                                     case let .channelFull(channelFullData):
                                         let notifySettings = channelFullData.notifySettings
                                         transaction.updateCurrentPeerNotificationSettings([peerId: TelegramPeerNotificationSettings(apiSettings: notifySettings)])
-                                    case .chatFull, .communityFull:
+                                    case let .communityFull(communityFullData):
+                                        // Optional (flags.3): without it the stored settings stay as they are.
+                                        if let notifySettings = communityFullData.notifySettings {
+                                            transaction.updateCurrentPeerNotificationSettings([peerId: TelegramPeerNotificationSettings(apiSettings: notifySettings)])
+                                        }
+                                    case .chatFull:
                                         break
                                     }
                                     
@@ -797,7 +809,12 @@ func _internal_fetchAndUpdateCachedPeerData(accountPeerId: PeerId, peerId rawPee
                                             
                                             var migrationReference: ChannelMigrationReference?
                                             if let migratedFromChatId = migratedFromChatId, let migratedFromMaxId = migratedFromMaxId {
-                                                migrationReference = ChannelMigrationReference(maxMessageId: MessageId(peerId: PeerId(namespace: Namespaces.Peer.CloudGroup, id: PeerId.Id._internalFromInt64Value(migratedFromChatId)), namespace: Namespaces.Message.Cloud, id: migratedFromMaxId))
+                                                // MARK: NAGRAM — This side of the migration is also available to newly joined devices.
+                                                let oldId = PeerId(namespace: Namespaces.Peer.CloudGroup, id: PeerId.Id._internalFromInt64Value(migratedFromChatId))
+                                                migrationReference = ChannelMigrationReference(maxMessageId: MessageId(peerId: oldId, namespace: Namespaces.Message.Cloud, id: migratedFromMaxId))
+                                                transaction.afterCommit {
+                                                    NagramSettings.shared.migratePeerRemark(accountPeerId: accountPeerId.toInt64(), from: oldId.toInt64(), to: peerId.toInt64())
+                                                }
                                             }
                                             
                                             var parsedPeers = AccumulatedPeers(transaction: transaction, chats: chats, users: users)
@@ -811,6 +828,14 @@ func _internal_fetchAndUpdateCachedPeerData(accountPeerId: PeerId, peerId rawPee
                                             }
                                             
                                             updatePeers(transaction: transaction, accountPeerId: accountPeerId, peers: parsedPeers)
+                                            // MARK: NAGRAM — Only a successful full response can retire a pending remark deletion.
+                                            let destination = transaction.getPeer(peerId) as? TelegramChannel
+                                            transaction.afterCommit {
+                                                if let destination, !destination.isMonoForum, let inboxId = destination.linkedMonoforumId {
+                                                    NagramSettings.shared.migratePeerRemark(accountPeerId: accountPeerId.toInt64(), from: inboxId.toInt64(), to: peerId.toInt64())
+                                                }
+                                                NagramSettings.shared.confirmPeerRemarkDestination(accountPeerId: accountPeerId.toInt64(), peerId: peerId.toInt64())
+                                            }
                                             
                                             let stickerPack: StickerPackCollectionInfo? = stickerSet.flatMap { apiSet -> StickerPackCollectionInfo in
                                                 let namespace: ItemCollectionId.Namespace

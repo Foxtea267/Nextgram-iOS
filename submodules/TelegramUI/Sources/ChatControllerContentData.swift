@@ -18,6 +18,7 @@ import NagramSettingsSignal
 // MARK: NAGRAM
 import NagramSettings
 import TelegramNotices
+import PeerInfoData
 
 extension ChatControllerImpl {
     final class ContentData {
@@ -190,6 +191,8 @@ extension ChatControllerImpl {
             var title: String?
             if let threadInfo = self.state.threadInfo {
                 title = threadInfo.title
+            } else if case let .peer(peerData, _, _, _, _, _, _, _, _) = self.state.chatTitleContent, let remark = peerData.nagramPeerRemark { // MARK: NAGRAM
+                title = remark
             } else if let peerView = self.state.peerView {
                 if let peer = peerViewMainPeer(peerView) {
                     title = EnginePeer(peer).displayTitle(strings: self.presentationData.strings, displayOrder: self.presentationData.nameDisplayOrder)
@@ -533,9 +536,19 @@ extension ChatControllerImpl {
                     }
                 }
                 
+                // MARK: NAGRAM — Observe only the displayed peer, including a channel's direct-message inbox.
+                let titlePeerView = peerView.get()
+                |> mapToSignal { view -> Signal<(PeerView, String?), NoError> in
+                    guard let peer = peerViewMainPeer(view), let peerId = EnginePeer(peer).nagramPeerRemarkId else {
+                        return .single((view, nil))
+                    }
+                    return nagramPeerRemarkSignal(accountPeerId: context.account.peerId.toInt64(), peerId: peerId.toInt64())
+                    |> map { (view, $0) }
+                }
+
                 self.titleDisposable = (combineLatest(
                     queue: Queue.mainQueue(),
-                    peerView.get(),
+                    titlePeerView,
                     onlineMemberCount,
                     displayedCountSignal,
                     subtitleTextSignal,
@@ -544,7 +557,8 @@ extension ChatControllerImpl {
                     messageOptionsTitleInfo,
                     savedMessagesChatsTip
                 )
-                |> deliverOnMainQueue).startStrict(next: { [weak self] peerView, onlineMemberCount, displayedCount, subtitleText, configuration, hasPeerInfo, messageOptionsTitleInfo, savedMessagesChatsTip in
+                |> deliverOnMainQueue).startStrict(next: { [weak self] titlePeerView, onlineMemberCount, displayedCount, subtitleText, configuration, hasPeerInfo, messageOptionsTitleInfo, savedMessagesChatsTip in
+                    let (peerView, peerRemark) = titlePeerView // MARK: NAGRAM
                     guard let strongSelf = self else {
                         return
                     }
@@ -607,10 +621,11 @@ extension ChatControllerImpl {
                                     isSavedMessages: false,
                                     notificationSettings: nil,
                                     peerPresences: [:],
-                                    cachedData: nil
+                                    cachedData: nil,
+                                    nagramPeerRemark: peerRemark // MARK: NAGRAM
                                 ), customTitle: nil, customSubtitle: strings.Chat_Monoforum_Subtitle, onlineMemberCount: (nil, nil), isScheduledMessages: false, isMuted: nil, customMessageCount: nil, hidePeerStatus: false, isEnabled: true)
                             } else {
-                                strongSelf.state.chatTitleContent = .custom(title: [ChatTitleContent.TitleTextItem(id: AnyHashable(0), content: .text(channel.debugDisplayTitle))], subtitle: nil, isEnabled: true)
+                                strongSelf.state.chatTitleContent = .custom(title: [ChatTitleContent.TitleTextItem(id: AnyHashable(0), content: .text(peerRemark ?? channel.debugDisplayTitle))], subtitle: nil, isEnabled: true) // MARK: NAGRAM
                             }
                         } else {
                             var customSubtitle: String?
@@ -620,7 +635,7 @@ extension ChatControllerImpl {
                             
                             // A suspicious peer's emoji status is not shown, as their links are not.
                             let hidePeerStatus = (peerView.cachedData as? CachedUserData)?.isSuspiciousPeer ?? false
-                            strongSelf.state.chatTitleContent = .peer(peerView: ChatTitleContent.PeerData(peerView: peerView), customTitle: nil, customSubtitle: customSubtitle, onlineMemberCount: onlineMemberCount, isScheduledMessages: isScheduledMessages, isMuted: nil, customMessageCount: nil, hidePeerStatus: hidePeerStatus, isEnabled: hasPeerInfo)
+                            strongSelf.state.chatTitleContent = .peer(peerView: ChatTitleContent.PeerData(peerView: peerView, nagramPeerRemark: peerRemark), customTitle: nil, customSubtitle: customSubtitle, onlineMemberCount: onlineMemberCount, isScheduledMessages: isScheduledMessages, isMuted: nil, customMessageCount: nil, hidePeerStatus: hidePeerStatus, isEnabled: hasPeerInfo) // MARK: NAGRAM
                             
                             let imageOverride: AvatarNodeImageOverride?
                             if context.account.peerId == peer.id {
@@ -879,7 +894,7 @@ extension ChatControllerImpl {
                         if let cachedData = peerView.cachedData as? CachedUserData {
                             isManagedBot = cachedData.botManagerId != nil
                             gramAddress = cachedData.gramAddress
-                            contactStatus = ChatContactStatus(canAddContact: !peerView.peerIsContact, peerStatusSettings: cachedData.peerStatusSettings, invitedBy: nil, managingBot: managingBot)
+                            contactStatus = ChatContactStatus(canAddContact: !peerView.peerIsContact, peerStatusSettings: cachedData.peerStatusSettings, invitedBy: cachedData.peerStatusSettings?.botInviterId.flatMap { peerView.peers[$0] }, managingBot: managingBot)
                             if case let .known(value) = cachedData.businessIntro {
                                 businessIntro = value
                             }
@@ -1457,9 +1472,10 @@ extension ChatControllerImpl {
                     isPremiumRequiredForMessaging,
                     managingBot,
                     globalPrivacySettings,
-                    canStopIncomingStreamingMessage
+                    canStopIncomingStreamingMessage,
+                    nagramPeerRemarkSignal(engine: context.engine, accountPeerId: context.account.peerId, peerId: savedMessagesPeerId ?? peerId) // MARK: NAGRAM
                 )
-                |> deliverOnMainQueue).startStrict(next: { [weak self] peerView, messageAndTopic, savedMessagesPeer, onlineMemberCount, hasScheduledMessages, hasSearchTags, hasSavedChats, isPremiumRequiredForMessaging, managingBot, globalPrivacySettings, canStopIncomingStreamingMessage in
+                |> deliverOnMainQueue).startStrict(next: { [weak self] peerView, messageAndTopic, savedMessagesPeer, onlineMemberCount, hasScheduledMessages, hasSearchTags, hasSavedChats, isPremiumRequiredForMessaging, managingBot, globalPrivacySettings, canStopIncomingStreamingMessage, peerRemark in
                     guard let strongSelf = self else {
                         return
                     }
@@ -1488,7 +1504,7 @@ extension ChatControllerImpl {
                         if let cachedData = peerView.cachedData as? CachedUserData {
                             isManagedBot = cachedData.botManagerId != nil
                             gramAddress = cachedData.gramAddress
-                            contactStatus = ChatContactStatus(canAddContact: !peerView.peerIsContact, peerStatusSettings: cachedData.peerStatusSettings, invitedBy: nil, managingBot: managingBot)
+                            contactStatus = ChatContactStatus(canAddContact: !peerView.peerIsContact, peerStatusSettings: cachedData.peerStatusSettings, invitedBy: cachedData.peerStatusSettings?.botInviterId.flatMap { peerView.peers[$0] }, managingBot: managingBot)
                             if case let .known(value) = cachedData.businessIntro {
                                 businessIntro = value
                             }
@@ -1554,7 +1570,8 @@ extension ChatControllerImpl {
                             isSavedMessages: true,
                             notificationSettings: nil,
                             peerPresences: peerPresences,
-                            cachedData: nil
+                            cachedData: nil,
+                            nagramPeerRemark: peerRemark // MARK: NAGRAM
                         )
                         
                         var customMessageCount: Int?
@@ -1663,7 +1680,7 @@ extension ChatControllerImpl {
                                 }
                             }
                             
-                            strongSelf.state.chatTitleContent = .peer(peerView: ChatTitleContent.PeerData(peerView: peerView), customTitle: threadInfo.title, customSubtitle: customSubtitle, onlineMemberCount: onlineMemberCount, isScheduledMessages: false, isMuted: peerIsMuted, customMessageCount: messageAndTopic.messageCount == 0 ? nil : messageAndTopic.messageCount, hidePeerStatus: true, isEnabled: true)
+                            strongSelf.state.chatTitleContent = .peer(peerView: ChatTitleContent.PeerData(peerView: peerView, nagramPeerRemark: peerRemark), customTitle: threadInfo.title, customSubtitle: customSubtitle, onlineMemberCount: onlineMemberCount, isScheduledMessages: false, isMuted: peerIsMuted, customMessageCount: messageAndTopic.messageCount == 0 ? nil : messageAndTopic.messageCount, hidePeerStatus: true, isEnabled: true) // MARK: NAGRAM
                             
                             let avatarContent: EmojiStatusComponent.Content
                             if chatLocation.threadId == 1 {
@@ -2408,6 +2425,13 @@ extension ChatControllerImpl {
                         callsPrivate = cachedData.callsPrivate
                         pinnedMessageId = cachedData.pinnedMessageId
                         voiceMessagesAvailable = cachedData.voiceMessagesAvailable
+                        #if DEBUG
+                        // Debug builds: every user's chat as one whose user doesn't accept voice messages, to try the
+                        // greyed mic's dictation (a long press) without such a contact.
+                        if ProcessInfo.processInfo.environment["TG_DEBUG_VOICE_MESSAGES_FORBIDDEN"] == "1" {
+                            voiceMessagesAvailable = false
+                        }
+                        #endif
                     } else if let cachedData = cachedData as? CachedGroupData {
                         pinnedMessageId = cachedData.pinnedMessageId
                         if let activeCall = cachedData.activeCall {

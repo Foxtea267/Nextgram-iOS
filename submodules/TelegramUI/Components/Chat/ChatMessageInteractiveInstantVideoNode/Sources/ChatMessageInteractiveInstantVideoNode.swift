@@ -31,6 +31,8 @@ import WallpaperBackgroundNode
 import TelegramStringFormatting
 import InvisibleInkDustNode
 import StaticGlassBackground
+import ChatMessageLocalTranscription
+import NagramSensitiveMedia // MARK: NAGRAM
 import NagramSettings // MARK: NAGRAM
 
 public struct ChatMessageInstantVideoItemLayoutResult {
@@ -89,6 +91,10 @@ public class ChatMessageInteractiveInstantVideoNode: ASDisplayNode {
     }
     
     private var videoNode: UniversalVideoNode?
+    // MARK: NAGRAM
+    private let sensitiveMedia = NagramSensitiveMediaBinding()
+    private var hasCreatedProgressControl = false
+    private let openedVideo = NagramOpenedVideo()
     private let secretVideoPlaceholderBackground: ASImageNode
     private let secretVideoPlaceholder: TransformImageNode
     
@@ -142,6 +148,7 @@ public class ChatMessageInteractiveInstantVideoNode: ASDisplayNode {
     private var viewOnceIconImage: UIImage?
     
     private var shouldAcquireVideoContext: Bool {
+        guard !self.sensitiveMedia.isCovered else { return false } // MARK: NAGRAM
         if let item = self.item, item.associatedData.isStandalone {
             return true
         } else if self.visibility && self.trackingIsInHierarchy && !self.canAttachContent {
@@ -201,6 +208,13 @@ public class ChatMessageInteractiveInstantVideoNode: ASDisplayNode {
         self.muteIconNode.displaysAsynchronously = false
         
         super.init()
+        // MARK: NAGRAM
+        self.sensitiveMedia.coverageChanged = { [weak self] in
+            guard let self else { return }
+            self.updateProgressInteraction()
+            self.videoNode?.canAttachContent = self.shouldAcquireVideoContext
+            self.updateStatus()
+        }
         
         self.addSubnode(self.dateAndStatusNode)
         self.addSubnode(self.infoBackgroundNode)
@@ -244,7 +258,11 @@ public class ChatMessageInteractiveInstantVideoNode: ASDisplayNode {
         super.didLoad()
         
         let recognizer = TapLongTapOrDoubleTapGestureRecognizer(target: self, action: #selector(self.tapLongTapOrDoubleTapGesture(_:)))
-        recognizer.tapActionAtPoint = { point in
+        recognizer.tapActionAtPoint = { [weak self] point in
+            // MARK: NAGRAM
+            if self?.hitTest(point, with: nil) is NagramSensitiveMediaCover {
+                return .fail
+            }
             return .waitForSingleTap
         }
         self.view.addGestureRecognizer(recognizer)
@@ -565,9 +583,7 @@ public class ChatMessageInteractiveInstantVideoNode: ASDisplayNode {
                 } else if let attribute = attribute as? ViewCountMessageAttribute {
                     viewCount = attribute.count
                 } else if let attribute = attribute as? ReplyThreadMessageAttribute, case .peer = item.chatLocation {
-                    if let channel = item.message.peers[item.message.id.peerId] as? TelegramChannel, case .group = channel.info {
-                        dateReplies = Int(attribute.count)
-                    }
+                    dateReplies = chatMessageDateReplyCount(message: item.message, attribute: attribute)
                 } else if let attribute = attribute as? PaidStarsMessageAttribute, item.message.id.peerId.namespace == Namespaces.Peer.CloudChannel {
                     starsCount = attribute.stars.value
                 }
@@ -659,12 +675,11 @@ public class ChatMessageInteractiveInstantVideoNode: ASDisplayNode {
             let transcriptionTextUpdated = audioTranscriptionText != transcribedText
             
             let currentTime = Int32(Date().timeIntervalSince1970)
-            // MARK: NAGRAM — A Telegram trial lock does not apply to custom STT.
-            if NagramTranscriptionService.isEnabled, case .locked = audioTranscriptionState {
-                updatedAudioTranscriptionState = .collapsed
-            }
-            if !NagramTranscriptionService.isEnabled, transcribedText == nil, let cooldownUntilTime = item.associatedData.audioTranscriptionTrial.cooldownUntilTime, cooldownUntilTime > currentTime {
+            // MARK: NAGRAM — A provider change can also clear a previous trial lock.
+            if !NagramTranscriptionService.isEnabled, LocalMessageTranscription.isLockedByTrialCooldown(context: item.context, message: EngineMessage(item.message), hasText: transcribedText != nil, cooldownUntil: item.associatedData.audioTranscriptionTrial.cooldownUntilTime, now: currentTime) {
                 updatedAudioTranscriptionState = .locked
+            } else if case .locked = audioTranscriptionState {
+                updatedAudioTranscriptionState = .collapsed
             }
             // MARK: NAGRAM — Shared requests continue even when their original node has disappeared.
             if let transcription = item.message.attributes.first(where: { $0 is AudioTranscriptionMessageAttribute }) as? AudioTranscriptionMessageAttribute,
@@ -881,14 +896,20 @@ public class ChatMessageInteractiveInstantVideoNode: ASDisplayNode {
                     }
                                                             
                     var displayTranscribe = false
-                    if item.message.id.peerId.namespace != Namespaces.Peer.SecretChat && statusDisplayType == .free && !isViewOnceMessage && !item.presentationData.isPreview {
+                    if statusDisplayType == .free && !isViewOnceMessage && !item.presentationData.isPreview {
                         let premiumConfiguration = PremiumConfiguration.with(appConfiguration: item.context.currentAppConfiguration.with { $0 })
-                        // MARK: NAGRAM — Existing transcripts remain accessible; custom STT has its own limits.
-                        if let result = transcribedText, case .success = result {
+                        if item.message.id.peerId.namespace == Namespaces.Peer.SecretChat {
+                            // A secret chat's are transcribed on the device only, and offered only where it can (the guide
+                            // of 2026-11-24, §8.3; before, never offered).
+                            displayTranscribe = LocalMessageTranscription.isEnabled(context: item.context, peerId: item.message.id.peerId) && LocalMessageTranscription.fitsOnDevice(EngineMessage(item.message))
+                        } else if let result = transcribedText, case .success = result { // MARK: NAGRAM
                             displayTranscribe = true
                         } else if NagramTranscriptionService.isEnabled {
                             displayTranscribe = item.message.id.namespace == Namespaces.Message.Cloud
                         } else if item.associatedData.isPremium || item.associatedData.alwaysDisplayTranscribeButton.providedByGroupBoost {
+                            displayTranscribe = true
+                        } else if LocalMessageTranscription.isEnabled(context: item.context, peerId: item.message.id.peerId) {
+                            // Transcribed on the device: offered without Premium.
                             displayTranscribe = true
                         } else if premiumConfiguration.audioTransciptionTrialCount > 0 {
                             if incoming {
@@ -1220,6 +1241,19 @@ public class ChatMessageInteractiveInstantVideoNode: ASDisplayNode {
                     }
                     
                     strongSelf.updateHeaderAccessoriesAlpha(scaleProgress.isZero ? 1.0 : 0.0)
+                    // MARK: NAGRAM
+                    let video = updatedFile.map(EngineMedia.file)
+                    let opened = item.associatedData.isStandalone || !scaleProgress.isZero || item.associatedData.currentlyPlayingMessageId == item.message.index
+                    strongSelf.openedVideo.update(context: item.context, media: opened ? video : nil)
+                    strongSelf.sensitiveMedia.update(context: item.context, peerId: item.message.id.peerId, identity: item.message.id, media: opened ? nil : video, allowsPersistentCache: EngineMessage(item.message).allowsSensitiveMediaDiskCache) { [weak strongSelf] cover in
+                        guard let strongSelf, let frame = strongSelf.videoFrame else { return }
+                        strongSelf.view.addSubview(cover)
+                        cover.frame = frame
+                        cover.layer.cornerRadius = frame.width * 0.5
+                        cover.clipsToBounds = true
+                        let inset = frame.width * 0.15
+                        cover.badgeInsets = UIEdgeInsets(top: inset, left: 0.0, bottom: 0.0, right: inset)
+                    }
                 }
             })
         }
@@ -1248,6 +1282,13 @@ public class ChatMessageInteractiveInstantVideoNode: ASDisplayNode {
         }
     }
     
+    // MARK: NAGRAM — Progress normally delegates taps to the enclosing bubble.
+    private func updateProgressInteraction() {
+        guard self.hasCreatedProgressControl else { return }
+        self.isUserInteractionEnabled = self.sensitiveMedia.isCovered
+        self.statusNode?.isUserInteractionEnabled = !self.sensitiveMedia.isCovered
+    }
+
     private func updateStatus(animator: ControlledTransitionAnimator? = nil) {
         guard let item = self.item, let status = self.status, let videoFrame = self.videoFrame else {
             return
@@ -1348,9 +1389,11 @@ public class ChatMessageInteractiveInstantVideoNode: ASDisplayNode {
                     overlayForegroundNodeColor: item.presentationData.theme.theme.chat.message.mediaOverlayControlColors.foregroundColor
                 )
                 statusNode.displaysAsynchronously = !item.presentationData.isPreview
-                self.isUserInteractionEnabled = false
                 self.statusNode = statusNode
                 self.addSubnode(statusNode)
+                // MARK: NAGRAM
+                self.hasCreatedProgressControl = true
+                self.updateProgressInteraction()
             }
         } else {
             if let statusNode = self.statusNode {
@@ -1538,7 +1581,7 @@ public class ChatMessageInteractiveInstantVideoNode: ASDisplayNode {
             self.durationNode?.status = status
             |> map(Optional.init)
             
-            self.videoNode?.isHidden = false
+            self.videoNode?.isHidden = self.sensitiveMedia.isCovered // MARK: NAGRAM
             self.secretVideoPlaceholderBackground.isHidden = true
             self.secretVideoPlaceholder.isHidden = true
             
@@ -1553,9 +1596,9 @@ public class ChatMessageInteractiveInstantVideoNode: ASDisplayNode {
             }
             
             self.durationNode?.status = .single(nil)
-            self.videoNode?.isHidden = isSecretMedia || isViewOnceMessage
+            self.videoNode?.isHidden = isSecretMedia || isViewOnceMessage || self.sensitiveMedia.isCovered // MARK: NAGRAM
             self.secretVideoPlaceholderBackground.isHidden = !isSecretMedia && !isViewOnceMessage
-            self.secretVideoPlaceholder.isHidden = !isSecretMedia && !isViewOnceMessage && !item.presentationData.isPreview
+            self.secretVideoPlaceholder.isHidden = (!isSecretMedia && !isViewOnceMessage && !item.presentationData.isPreview) || self.sensitiveMedia.isCovered // MARK: NAGRAM
             
             if isViewOnceMessage {
                 let dustNode: MediaDustNode
@@ -1632,9 +1675,11 @@ public class ChatMessageInteractiveInstantVideoNode: ASDisplayNode {
                                                 return
                                             }
                                         }
+                                        item.controllerInteraction.feedForwardHeaderTapped?(item.message.id)
                                         item.controllerInteraction.navigateToMessage(item.message.id, sourceMessageId, NavigateToMessageParams(timestamp: nil, quote: nil))
                                         return
                                     } else if let peer = forwardInfo.source ?? forwardInfo.author {
+                                        item.controllerInteraction.feedForwardHeaderTapped?(item.message.id)
                                         item.controllerInteraction.openPeer(EnginePeer(peer), peer is TelegramUser ? .info(nil) : .chat(textInputState: nil, subject: nil, peekData: nil), nil, .default)
                                         return
                                     } else if let _ = forwardInfo.authorSignature {
@@ -1674,6 +1719,7 @@ public class ChatMessageInteractiveInstantVideoNode: ASDisplayNode {
         guard let item = self.item, self.shouldOpen() else {
             return
         }
+        guard !self.sensitiveMedia.isCovered else { return } // MARK: NAGRAM
         if self.infoBackgroundNode.alpha.isZero {
             if let status = self.status, case let .fetchStatus(fetchStatus) = status.mediaStatus, case .Remote = fetchStatus {
                 item.context.sharedContext.mediaManager.playlistControl(.playback(.pause), type: .voice)
@@ -1688,6 +1734,10 @@ public class ChatMessageInteractiveInstantVideoNode: ASDisplayNode {
     }
     
     override public func hitTest(_ point: CGPoint, with event: UIEvent?) -> UIView? {
+        // MARK: NAGRAM
+        if let cover = self.sensitiveMedia.cover, let result = cover.hitTest(self.view.convert(point, to: cover), with: event) {
+            return result
+        }
         if let audioTranscriptionButton = self.audioTranscriptionButton, !audioTranscriptionButton.isHidden, audioTranscriptionButton.frame.contains(point) {
             return audioTranscriptionButton
         }
@@ -1759,6 +1809,7 @@ public class ChatMessageInteractiveInstantVideoNode: ASDisplayNode {
     }
     
     public func videoContentNode(at point: CGPoint) -> ASDisplayNode? {
+        guard !self.sensitiveMedia.isCovered else { return nil } // MARK: NAGRAM
         if let videoFrame = self.videoFrame {
             if videoFrame.contains(point) {
                 return self.videoNode
@@ -1805,6 +1856,7 @@ public class ChatMessageInteractiveInstantVideoNode: ASDisplayNode {
     }
     
     public func play() {
+        guard !self.sensitiveMedia.isCovered else { return } // MARK: NAGRAM
         self.videoNode?.play()
     }
     
@@ -1813,6 +1865,7 @@ public class ChatMessageInteractiveInstantVideoNode: ASDisplayNode {
     }
     
     public func playMediaWithSound() -> (action: (Double?) -> Void, soundEnabled: Bool, isVideoMessage: Bool, isUnread: Bool, badgeNode: ASDisplayNode?)? {
+        guard !self.sensitiveMedia.isCovered else { return nil } // MARK: NAGRAM
         if let item = self.item {
             var isUnconsumed = false
             for attribute in item.message.attributes {
@@ -1885,71 +1938,84 @@ public class ChatMessageInteractiveInstantVideoNode: ASDisplayNode {
         }
     }
     
+    /// Whether the server's transcription may be used now: Premium and group boosts always; without them the free
+    /// trial, else nothing. When it may not, this shows why (the cooldown note, or the Premium offer) and answers false.
+    private func serverTranscriptionAllowed() -> Bool {
+        guard let item = self.item else {
+            return false
+        }
+        if item.associatedData.alwaysDisplayTranscribeButton.providedByGroupBoost {
+            return true
+        }
+        let presentationData = item.context.sharedContext.currentPresentationData.with { $0 }
+        let premiumConfiguration = PremiumConfiguration.with(appConfiguration: item.context.currentAppConfiguration.with { $0 })
+        if premiumConfiguration.audioTransciptionTrialCount > 0 {
+            if !item.associatedData.isPremium {
+                if self.presentAudioTranscriptionTooltip(finished: false) {
+                    return false
+                }
+            }
+        } else {
+            guard item.associatedData.isPremium else {
+                if self.hapticFeedback == nil {
+                    self.hapticFeedback = HapticFeedback()
+                }
+                self.hapticFeedback?.impact(.medium)
+                
+                let tipController = UndoOverlayController(presentationData: presentationData, content: .universal(animation: "anim_voiceToText", scale: 0.065, colors: [:], title: nil, text: presentationData.strings.Message_AudioTranscription_SubscribeToPremium, customUndoText: presentationData.strings.Message_AudioTranscription_SubscribeToPremiumAction, timeout: nil), elevatedLayout: false, position: .top, animateInAsReplacement: false, action: { action in
+                    if case .undo = action {
+                        let context = item.context
+                        var replaceImpl: ((ViewController) -> Void)?
+                        let controller = context.sharedContext.makePremiumDemoController(context: context, subject: .voiceToText, forceDark: false, action: {
+                            let controller = context.sharedContext.makePremiumIntroController(context: context, source: .settings, forceDark: false, dismissed: nil)
+                            replaceImpl?(controller)
+                        }, dismissed: nil)
+                        replaceImpl = { [weak controller] c in
+                            controller?.replace(with: c)
+                        }
+                        item.controllerInteraction.navigationController()?.pushViewController(controller, animated: true)
+                        
+                        let _ = ApplicationSpecificNotice.incrementAudioTranscriptionSuggestion(accountManager: item.context.sharedContext.accountManager).startStandalone()
+                    }
+                    return false })
+                item.controllerInteraction.presentControllerInCurrent(tipController, nil)
+                return false
+            }
+        }
+        return true
+    }
+
     private func transcribe() {
-        guard let item = self.item, item.message.id.namespace == Namespaces.Message.Cloud else {
+        guard let item = self.item else {
             return
         }
 
         // MARK: NAGRAM — Keep custom uploads within the original supported message boundaries.
-        let useCustomTranscription = NagramTranscriptionService.isEnabled
+        let isSecretChat = item.message.id.peerId.namespace == Namespaces.Peer.SecretChat
+        let useOnDeviceTranscription = LocalMessageTranscription.isEnabled(context: item.context, peerId: item.message.id.peerId)
+        guard !isSecretChat || useOnDeviceTranscription else { return }
+        let useCustomTranscription = !isSecretChat && NagramTranscriptionService.isEnabled
         let clientTranscription = item.message.attributes.first(where: { $0 is AudioTranscriptionMessageAttribute }) as? AudioTranscriptionMessageAttribute
-        let useManagedTranscription = useCustomTranscription || (clientTranscription?.requestId != nil && (clientTranscription?.source == .local || clientTranscription?.source == .external))
-        if useManagedTranscription {
-            guard item.message.id.peerId.namespace != Namespaces.Peer.SecretChat,
-                  item.message.minAutoremoveOrClearTimeout != viewOnceTimeout,
-                  !item.presentationData.isPreview,
-                  self.media?.isInstantVideo == true else {
-                return
-            }
+        let ownedByClient = clientTranscription?.requestId != nil && (clientTranscription?.source == .local || clientTranscription?.source == .external)
+        let hasActiveRequest = NagramTranscriptionService.shared.isTranscribing(context: item.context, messageId: item.message.id)
+        let useManagedTranscription = !isSecretChat && (useCustomTranscription || ownedByClient || hasActiveRequest)
+        guard LocalMessageTranscription.isTranscribable(item.message.id), item.message.minAutoremoveOrClearTimeout != viewOnceTimeout,
+              !item.presentationData.isPreview, self.media?.isInstantVideo == true else {
+            return
         }
-        
+
         if !useCustomTranscription && !item.context.isPremium, case .inProgress = self.audioTranscriptionState {
             // MARK: NAGRAM — An interrupted request remains retryable after restoring message history.
-            let canRetryInterruptedRequest = clientTranscription?.requestId != nil && clientTranscription?.id == 0 && clientTranscription?.isPending == true && self.transcribeDisposable == nil && !NagramTranscriptionService.shared.isTranscribing(context: item.context, messageId: item.message.id)
+            let canRetryInterruptedRequest = clientTranscription?.requestId != nil && clientTranscription?.id == 0 && clientTranscription?.isPending == true && self.transcribeDisposable == nil && !hasActiveRequest
             if !canRetryInterruptedRequest {
                 return
             }
         }
         
-        let presentationData = item.context.sharedContext.currentPresentationData.with { $0 }
-        let premiumConfiguration = PremiumConfiguration.with(appConfiguration: item.context.currentAppConfiguration.with { $0 })
-        
         let transcriptionText = transcribedText(message: EngineMessage(item.message))
-        // MARK: NAGRAM — Provider selection is resolved before applying Telegram entitlement gates.
-        if !useCustomTranscription && transcriptionText == nil && !item.associatedData.alwaysDisplayTranscribeButton.providedByGroupBoost {
-            if premiumConfiguration.audioTransciptionTrialCount > 0 {
-                if !item.associatedData.isPremium {
-                    if self.presentAudioTranscriptionTooltip(finished: false) {
-                        return
-                    }
-                }
-            } else {
-                guard item.associatedData.isPremium else {
-                    if self.hapticFeedback == nil {
-                        self.hapticFeedback = HapticFeedback()
-                    }
-                    self.hapticFeedback?.impact(.medium)
-                    
-                    let tipController = UndoOverlayController(presentationData: presentationData, content: .universal(animation: "anim_voiceToText", scale: 0.065, colors: [:], title: nil, text: presentationData.strings.Message_AudioTranscription_SubscribeToPremium, customUndoText: presentationData.strings.Message_AudioTranscription_SubscribeToPremiumAction, timeout: nil), elevatedLayout: false, position: .top, animateInAsReplacement: false, action: { action in
-                        if case .undo = action {
-                            let context = item.context
-                            var replaceImpl: ((ViewController) -> Void)?
-                            let controller = context.sharedContext.makePremiumDemoController(context: context, subject: .voiceToText, forceDark: false, action: {
-                                let controller = context.sharedContext.makePremiumIntroController(context: context, source: .settings, forceDark: false, dismissed: nil)
-                                replaceImpl?(controller)
-                            }, dismissed: nil)
-                            replaceImpl = { [weak controller] c in
-                                controller?.replace(with: c)
-                            }
-                            item.controllerInteraction.navigationController()?.pushViewController(controller, animated: true)
-                            
-                            let _ = ApplicationSpecificNotice.incrementAudioTranscriptionSuggestion(accountManager: item.context.sharedContext.accountManager).startStandalone()
-                        }
-                        return false })
-                    item.controllerInteraction.presentControllerInCurrent(tipController, nil)
-                    return
-                }
-            }
+        // MARK: NAGRAM — Telegram trials apply only to its server transcription.
+        if !hasActiveRequest && !useCustomTranscription && transcriptionText == nil && !useOnDeviceTranscription && !self.serverTranscriptionAllowed() {
+            return
         }
         
         var shouldBeginTranscription = false
@@ -1964,6 +2030,11 @@ public class ChatMessageInteractiveInstantVideoNode: ASDisplayNode {
                 if case let .success(_, isPending) = result {
                     shouldBeginTranscription = isPending
                 } else {
+                    shouldBeginTranscription = true
+                }
+                // Made the other way than the switch says now: made anew the new way (the guide of 2026-11-24, §8.3). Asked
+                // only when nothing starts anyway (the server's question shows Premium's tooltip).
+                if !useManagedTranscription, !shouldBeginTranscription, LocalMessageTranscription.makesAnew(EngineMessage(item.message), context: item.context, serverAllowed: self.serverTranscriptionAllowed()) {
                     shouldBeginTranscription = true
                 }
             } else {
@@ -2002,7 +2073,27 @@ public class ChatMessageInteractiveInstantVideoNode: ASDisplayNode {
                         self.requestUpdateLayout(true)
                         self.updateTranscriptionExpanded?(self.audioTranscriptionState)
                     }))
+                } else if useOnDeviceTranscription {
+                    // On the device with tinyasr, never the server (the user, 2026-11-24; a secret chat always): a message the device doesn't
+                    // write keeps why, which the bubble says. The job outlives this node (the bubble's file node asking
+                    // for the same message joins it).
+                    self.transcribeDisposable = (LocalMessageTranscription.shared.transcribe(context: item.context, message: EngineMessage(item.message))
+                    |> deliverOnMainQueue).startStrict(next: { [weak self] outcome in
+                        guard let strongSelf = self else {
+                            return
+                        }
+                        strongSelf.transcribeDisposable?.dispose()
+                        strongSelf.transcribeDisposable = nil
+                        switch outcome {
+                        case .local, .failed:
+                            break
+                        case .cancelled:
+                            strongSelf.audioTranscriptionState = .collapsed
+                            strongSelf.requestUpdateLayout(true)
+                        }
+                    })
                 } else {
+                    LocalMessageTranscription.forgetOnDevice(context: item.context, messageId: item.message.id)
                     self.transcribeDisposable = (item.context.engine.messages.transcribeAudio(messageId: item.message.id)
                     |> deliverOnMainQueue).startStrict(next: { [weak self] result in
                         guard let strongSelf = self else {
@@ -2010,7 +2101,7 @@ public class ChatMessageInteractiveInstantVideoNode: ASDisplayNode {
                         }
                         strongSelf.transcribeDisposable?.dispose()
                         strongSelf.transcribeDisposable = nil
-
+                        
                         if let item = strongSelf.item, !item.associatedData.isPremium && !item.associatedData.alwaysDisplayTranscribeButton.providedByGroupBoost {
                             Queue.mainQueue().after(0.1, {
                                 let _ = strongSelf.presentAudioTranscriptionTooltip(finished: true)

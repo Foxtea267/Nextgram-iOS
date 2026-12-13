@@ -27,6 +27,7 @@ swift_library(
         "//submodules/TelegramAnimatedStickerNode",
         "//Nagram/MessageHistory:NagramMessageHistory",  # MARK: NEXTGRAM
         "//Nagram/Settings:NagramSettings",  # MARK: NEXTGRAM
+        "//submodules/UrlEscaping",
     ],
     visibility = [
         "//visibility:public",

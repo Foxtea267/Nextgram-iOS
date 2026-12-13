@@ -68,6 +68,7 @@ func openChatMessageImpl(_ params: OpenChatMessageParams) -> Bool {
             let storyContainerScreen = StoryContainerScreen(
                 context: context,
                 content: storyContent,
+                sensitiveMediaChatPeerId: params.message.id.peerId, // MARK: NAGRAM
                 transitionIn: transitionIn,
                 transitionOut: { _, _ in
                     var transitionOut: StoryContainerScreen.TransitionOut? = nil
@@ -234,8 +235,7 @@ func openChatMessageImpl(_ params: OpenChatMessageParams) -> Bool {
                 params.dismissInput()
                 let presentationData = params.context.sharedContext.currentPresentationData.with { $0 }
                 if immediateShare {
-                    let controller = params.context.sharedContext.makeShareScreen(context: params.context, params: ShareControllerParams(subject: .media(.standalone(media: file), nil), immediateExternalShare: true))
-                    params.present(controller, nil, .window(.root))
+                    params.context.sharedContext.presentExternalShare(context: params.context, subject: .media(.standalone(media: file), nil), shareAsLink: false)
                 } else if let rootController = params.navigationController?.view.window?.rootViewController {
                     let proceed = {
                         let canShare = !params.message.isCopyProtected() && !params.copyProtected
@@ -489,7 +489,7 @@ public func makeInstantPageControllerImpl(context: AccountContext, message: Engi
     guard let (webpage, anchor) = instantPageAndAnchor(message: message) else {
         return nil
     }
-    let sourceLocation = InstantPageSourceLocation(userLocation: .peer(message.id.peerId), peerType: sourcePeerType ?? .channel)
+    let sourceLocation = InstantPageSourceLocation(userLocation: .peer(message.id.peerId), peerType: sourcePeerType ?? .channel, sourceMessageIsSelfExpiring: message._asMessage().isSelfExpiring) // MARK: NAGRAM
     return makeInstantPageControllerImpl(context: context, webPage: webpage, anchor: anchor, sourceLocation: sourceLocation)
 }
 

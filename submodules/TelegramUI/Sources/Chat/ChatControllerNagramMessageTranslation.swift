@@ -95,13 +95,10 @@ extension ChatControllerImpl {
             }
             // `translateMessageIds` goes through the configured provider and completes without a translation when
             // it fails, so the result is read back from the message.
-            // MARK: NEXTGRAM — The translation signal completes without emitting a value.
-            let translation = translateMessageIds(context: context, messageIds: [messageId], fromLang: nil, toLang: toLanguage)
             return Signal<Bool, NoError> { subscriber in
-                translation.start(completed: {
-                    subscriber.putCompletion()
-                })
-            } |> then(hasTranslation())
+                return translateMessageIds(context: context, messageIds: [messageId], fromLang: nil, toLang: toLanguage).start(completed: subscriber.putCompletion)
+            }
+            |> then(hasTranslation())
         }
         |> deliverOnMainQueue).startStandalone(next: { [weak self] translated in
             guard let self, !translated, let controllerInteraction = self.controllerInteraction, controllerInteraction.nagramTranslatedMessageIds.contains(messageId) else {

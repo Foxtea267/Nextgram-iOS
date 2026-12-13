@@ -38,6 +38,38 @@ import NagramSettings
 import NagramSettingsSignal
 import NextgramNotificationPolicy // MARK: NEXTGRAM
 
+// MARK: NEXTGRAM — Apply the same account rules to in-app banners and the local notification fallback.
+typealias NextgramNotificationBatch = [([EngineRawMessage], EnginePeerGroupId, Bool, EngineMessageHistoryThreadData?)]
+
+func nextgramNotificationMessages(context: AccountContext) -> Signal<NextgramNotificationBatch, NoError> {
+    let account = context.account
+    let accountPeerId = account.peerId
+    return account.stateManager.notificationMessages
+    |> mapToQueue { batch -> Signal<NextgramNotificationBatch, NoError> in
+        guard !batch.isEmpty else { return .single(batch) }
+        let filter = NextgramNotificationFilter.load(accountId: accountPeerId.toInt64())
+        guard filter.isEnabled else { return .single(batch) }
+        return account.postbox.transaction { transaction in
+            batch.compactMap { messages, groupId, notify, threadData in
+                let matching = messages.filter { message in
+                    filter.allows(
+                        message: EngineMessage(message),
+                        accountPeerId: accountPeerId,
+                        accountPeer: { transaction.getPeer(accountPeerId).map(EnginePeer.init) },
+                        isContact: { transaction.isPeerContact(peerId: $0) },
+                        resolveMessage: { transaction.getMessage($0).map(EngineMessage.init) }
+                    )
+                }
+                guard let first = matching.first else { return nil }
+                // Incoming groups put the newly received message first, followed by earlier album items.
+                // Scheduled batches instead contain multiple independently delivered reminders.
+                guard first.id == messages.first?.id || first.flags.contains(.WasScheduled) else { return nil }
+                return (matching, groupId, notify, threadData)
+            }
+        }
+    }
+}
+
 // MARK: NEXTGRAM — Schedule a local notification when APNs is unavailable but MTProto remains online.
 func nagramScheduleLocalMessageNotification(context: AccountContext, messages: [EngineRawMessage], notify: Bool) {
     let messages = nextgramFilterHiddenMemberNotifications(messages, accountId: context.account.peerId.toInt64()) // MARK: NEXTGRAM
@@ -305,7 +337,13 @@ final class AuthorizedApplicationContext {
         self.context = context
 
         self.showCallsTab = showCallsTab
-        self.showNewsTab = isNewsFeedEnabled(appConfiguration: context.currentAppConfiguration.with { $0 })
+        // `context.isPremium` is the stored account peer's from the context's creation (`AccountInitialData.premium`), so
+        // under `news_feed = premium` a Premium account's tab bar is built with News, not given it once the peer is read.
+        self.showNewsTab = isNewsFeedEnabled(appConfiguration: context.currentAppConfiguration.with { $0 }, isPremium: context.isPremium)
+        // Before the root controller: its chat list comes from the factory, which follows this decision.
+        let _ = context.sharedContextImpl.latchChatListV2(appConfiguration: context.currentAppConfiguration.with { $0 }, accountId: context.account.id)
+        // Before the root controller too: its Settings tab follows this decision.
+        let _ = context.sharedContextImpl.latchSettingsV2(appConfiguration: context.currentAppConfiguration.with { $0 }, accountId: context.account.id)
         
         self.notificationController = NotificationContainerController(context: context)
         
@@ -431,14 +469,15 @@ final class AuthorizedApplicationContext {
 
         let engine = context.engine
         let nextgramNotificationAccountId = context.account.peerId.toInt64() // MARK: NEXTGRAM
-        self.notificationMessagesDisposable.set((context.account.stateManager.notificationMessages
+        self.notificationMessagesDisposable.set((nextgramNotificationMessages(context: context) // MARK: NEXTGRAM
         |> map { messageList -> [([EngineRawMessage], EnginePeerGroupId, Bool, EngineMessageHistoryThreadData?)] in
             messageList.compactMap { messages, groupId, notify, threadData in
                 let visibleMessages = nextgramFilterHiddenMemberNotifications(messages, accountId: nextgramNotificationAccountId)
                 return visibleMessages.isEmpty ? nil : (visibleMessages, groupId, notify, threadData)
             }
         } // MARK: NEXTGRAM
-        |> mapToSignal { messageList in
+        |> filter { !$0.isEmpty } // MARK: NEXTGRAM — Ignore empty batches and finish each chat-index lookup in order.
+        |> mapToQueue { messageList in
             return engine.data.get(EngineDataMap(
                 messageList.compactMap { item -> TelegramEngine.EngineData.Item.Messages.ChatListIndex? in
                     if let message = item.0.first {
@@ -933,10 +972,7 @@ final class AuthorizedApplicationContext {
             }
         }
         self.context.account.importableContacts.set(optionalImportableContacts)
-        // MARK: NAGRAM — importable() emits nothing while contacts access is undetermined, and the chat history
-        // waits for these numbers before its first transition, so no chat could open. Start from no numbers.
-        self.context.sharedContext.deviceContactPhoneNumbers.set(.single(Set())
-        |> then(optionalImportableContacts
+        self.context.sharedContext.deviceContactPhoneNumbers.set(.single(Set()) |> then(optionalImportableContacts
         |> map { contacts in
             return Set(contacts.keys.map { cleanPhoneNumber($0.rawValue) })
         }))
@@ -969,9 +1005,15 @@ final class AuthorizedApplicationContext {
             }
         })
 
-        self.showNewsTabDisposable = (context.appConfiguration
-        |> map { appConfiguration -> Bool in
-            return isNewsFeedEnabled(appConfiguration: appConfiguration)
+        // `news_feed = premium` follows the account's Premium status too: the tab comes and goes with a subscription.
+        let isPremiumSignal = context.engine.data.subscribe(TelegramEngine.EngineData.Item.Peer.Peer(id: context.account.peerId))
+        |> map { peer -> Bool in
+            return peer?.isPremium ?? false
+        }
+        |> distinctUntilChanged
+        self.showNewsTabDisposable = (combineLatest(context.appConfiguration, isPremiumSignal)
+        |> map { appConfiguration, isPremium -> Bool in
+            return isNewsFeedEnabled(appConfiguration: appConfiguration, isPremium: isPremium)
         }
         |> distinctUntilChanged
         |> deliverOnMainQueue).start(next: { [weak self] value in
@@ -982,7 +1024,7 @@ final class AuthorizedApplicationContext {
             self.rootController.updateRootControllers(showCallsTab: self.showCallsTab, showNewsTab: value)
         })
 
-        // MARK: NAGRAM — 被过滤的消息自动已读：未读变化或规则变化后（合并一秒内的变化）扫一遍，只在开关打开时运行。
+        // MARK: NAGRAM — 被过滤的消息自动已读：未读变化或规则变化后（防抖避开冷启动高峰）分批扫描，只在开关打开且存在隐藏规则时运行。
         // 扫描与角标共用缓存，只重读有变化的聊天。
         let nagramEngine = self.context.engine
         let nagramFilteredUnreadCache = self.nagramFilteredUnreadCache
@@ -995,8 +1037,20 @@ final class AuthorizedApplicationContext {
             guard enabled else {
                 return .complete()
             }
+            let hasHideRules = NagramSettings.shared.regexFilterRules.contains(where: { rule in
+                guard rule.isEnabled else {
+                    return false
+                }
+                if rule.authorPeerId != nil {
+                    return true
+                }
+                return rule.action == .hide && !rule.pattern.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            })
+            guard hasHideRules else {
+                return .complete()
+            }
             return .complete()
-            |> delay(1.0, queue: Queue.concurrentDefaultQueue())
+            |> delay(2.0, queue: Queue.concurrentDefaultQueue())
             |> then(nagramEngine.messages.nagramMarkFullyFilteredChatsAsRead(cache: nagramFilteredUnreadCache))
         }).start()
         
@@ -1052,7 +1106,10 @@ final class AuthorizedApplicationContext {
         }))
     }
     
-    func openChatWithPeerId(peerId: EnginePeer.Id, threadId: Int64?, messageId: EngineMessage.Id? = nil, activateInput: Bool = false, storyId: EngineStoryId?, openAppIfAny: Bool = false, alwaysKeepMessageId: Bool = false) {
+    /// `completion` gets the controller the open put on the navigation stack (the chat, which may be the one already on
+    /// screen, or a forum's topic list), or nil when it opened nothing there. It may come before that controller is on
+    /// screen, and a few routes never report (a story, age verification, Saved Messages opening as a profile).
+    func openChatWithPeerId(peerId: EnginePeer.Id, threadId: Int64?, messageId: EngineMessage.Id? = nil, activateInput: Bool = false, storyId: EngineStoryId?, openAppIfAny: Bool = false, alwaysKeepMessageId: Bool = false, completion: @escaping (ViewController?) -> Void = { _ in }) {
         if let storyId {
             var controllers = self.rootController.viewControllers
             controllers = controllers.filter { c in
@@ -1063,7 +1120,11 @@ final class AuthorizedApplicationContext {
             }
             self.rootController.setViewControllers(controllers, animated: false)
             
-            self.rootController.chatListController?.openStoriesFromNotification(peerId: storyId.peerId, storyId: storyId.id)
+            if let chatListController = self.rootController.chatListController {
+                chatListController.openStoriesFromNotification(peerId: storyId.peerId, storyId: storyId.id)
+            } else {
+                completion(nil)
+            }
         } else {
             var visiblePeerId: EnginePeer.Id?
             if let controller = self.rootController.topViewController as? ChatControllerImpl, controller.chatLocation.peerId == peerId, controller.chatLocation.threadId == threadId {
@@ -1091,6 +1152,7 @@ final class AuthorizedApplicationContext {
                     isOutgoingMessage
                 ).start(next: { peer, isOutgoingMessage in
                     guard let peer = peer else {
+                        completion(nil)
                         return
                     }
                     
@@ -1119,10 +1181,17 @@ final class AuthorizedApplicationContext {
                             payload: nil,
                             verifyAgeCompletion: nil
                         )
+                        completion(nil)
                     } else {
-                        self.context.sharedContext.navigateToChatController(NavigateToChatControllerParams(navigationController: self.rootController, context: self.context, chatLocation: chatLocation, subject: alwaysKeepMessageId || isOutgoingMessage ? messageId.flatMap { .message(id: .id($0), highlight: ChatControllerSubject.MessageHighlight(quote: nil), timecode: nil, setupReply: false) } : nil, activateInput: activateInput ? .text : nil))
+                        self.context.sharedContext.navigateToChatController(NavigateToChatControllerParams(navigationController: self.rootController, context: self.context, chatLocation: chatLocation, subject: alwaysKeepMessageId || isOutgoingMessage ? messageId.flatMap { .message(id: .id($0), highlight: ChatControllerSubject.MessageHighlight(quote: nil), timecode: nil, setupReply: false) } : nil, activateInput: activateInput ? .text : nil, completion: { controller in
+                            completion(controller)
+                        }, chatListCompletion: { controller in
+                            completion(controller)
+                        }))
                     }
                 })
+            } else {
+                completion(nil)
             }
         }
     }

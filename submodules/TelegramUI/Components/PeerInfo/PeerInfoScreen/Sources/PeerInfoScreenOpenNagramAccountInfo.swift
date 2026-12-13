@@ -1,51 +1,25 @@
-import Foundation
-import UIKit
-import Display
 import AsyncDisplayKit
 import ContextUI
-import UndoUI
+import Display
+import Foundation
+import TelegramCore
+import UIKit
+// MARK: NAGRAM
+import NagramSettingsUI
 
 extension PeerInfoScreenNode {
     func openNagramAccountInfoContextMenu(copyItems: [PeerInfoNagramAccountInfoCopyItem], node: ASDisplayNode, gesture: ContextGesture?) {
-        guard let sourceNode = node as? ContextExtractedContentContainingNode else {
-            return
-        }
-        guard !copyItems.isEmpty else {
-            return
-        }
-        
-        let copyAction: (String) -> Void = { [weak self] value in
-            guard let self else {
-                return
-            }
-            UIPasteboard.general.string = value
-            
-            self.controller?.present(UndoOverlayController(
-                presentationData: self.presentationData,
-                content: .copy(text: self.presentationData.strings.Conversation_TextCopied),
-                elevatedLayout: false,
-                animateInAsReplacement: false,
-                action: { _ in return false }
-            ), in: .current)
-        }
-        
-        let items: [ContextMenuItem] = copyItems.map { copyItem in
-            .action(ContextMenuActionItem(text: copyItem.title, icon: { theme in
-                generateTintedImage(image: UIImage(bundleImageName: "Chat/Context Menu/Copy"), color: theme.contextMenu.primaryColor)
-            }, action: { c, _ in
-                c?.dismiss {
-                    copyAction(copyItem.value)
-                }
-            }))
-        }
-        
-        let actions = ContextController.Items(content: .list(items))
-        let contextController = makeContextController(
-            presentationData: self.presentationData,
-            source: .extracted(PeerInfoContextExtractedContentSource(sourceNode: sourceNode)),
-            items: .single(actions),
-            gesture: gesture
-        )
-        self.controller?.present(contextController, in: .window(.root))
+        guard let controller = self.controller, let sourceNode = node as? ContextExtractedContentContainingNode else { return }
+        NagramProfileAccountInfo.presentCopyMenu(copyItems, source: PeerInfoContextExtractedContentSource(sourceNode: sourceNode), gesture: gesture, presentationData: self.presentationData, controller: controller)
+    }
+
+    func tapNagramOriginalName(peer: EnginePeer) {
+        guard let controller = self.controller else { return }
+        NagramContactOriginalNameService.shared.handleTap(peer: peer, context: self.context, presentationData: self.presentationData, controller: controller)
+    }
+
+    func openNagramOriginalNameContextMenu(peer: EnginePeer, node: ASDisplayNode, gesture: ContextGesture?) {
+        guard let controller = self.controller, let sourceNode = node as? ContextExtractedContentContainingNode else { return }
+        NagramContactOriginalNameService.shared.presentContextMenu(peer: peer, source: PeerInfoContextExtractedContentSource(sourceNode: sourceNode), gesture: gesture, context: self.context, presentationData: self.presentationData, controller: controller)
     }
 }

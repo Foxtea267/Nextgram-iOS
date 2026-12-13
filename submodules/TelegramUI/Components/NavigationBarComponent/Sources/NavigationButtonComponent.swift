@@ -14,6 +14,7 @@ final class NavigationButtonComponent: Component {
     let content: NavigationBarComponent.Button.Content
     let color: UIColor
     let isEnabled: Bool
+    let usesCustomPressFeedback: Bool // MARK: NEXTGRAM
     let pressed: (UIView) -> Void
     let contextAction: ((UIView, ContextGesture?) -> Void)?
     /// A node in the content is borrowed (`NavigationBarNodeLoan`): hosted only while lent, never its home.
@@ -25,11 +26,13 @@ final class NavigationButtonComponent: Component {
         isEnabled: Bool,
         pressed: @escaping (UIView) -> Void,
         contextAction: ((UIView, ContextGesture?) -> Void)?,
+        usesCustomPressFeedback: Bool = false, // MARK: NEXTGRAM
         borrowsNode: Bool = false
     ) {
         self.content = content
         self.color = color
         self.isEnabled = isEnabled
+        self.usesCustomPressFeedback = usesCustomPressFeedback // MARK: NEXTGRAM
         self.pressed = pressed
         self.contextAction = contextAction
         self.borrowsNode = borrowsNode
@@ -42,7 +45,7 @@ final class NavigationButtonComponent: Component {
         if lhs.color != rhs.color {
             return false
         }
-        if lhs.isEnabled != rhs.isEnabled {
+        if lhs.isEnabled != rhs.isEnabled || lhs.usesCustomPressFeedback != rhs.usesCustomPressFeedback { // MARK: NEXTGRAM
             return false
         }
         if lhs.borrowsNode != rhs.borrowsNode {
@@ -90,7 +93,7 @@ final class NavigationButtonComponent: Component {
             self.addTarget(self, action: #selector(self.pressed), for: .touchUpInside)
 
             self.highligthedChanged = { [weak self] highlighted in
-                guard let self else {
+                guard let self, self.component?.usesCustomPressFeedback != true else { // MARK: NEXTGRAM
                     return
                 }
                 var contentViews: [UIView] = [self.textView, self.customView?.view, self.iconView].compactMap { $0 }

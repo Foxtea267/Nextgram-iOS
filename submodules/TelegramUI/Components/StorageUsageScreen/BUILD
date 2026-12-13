@@ -10,6 +10,7 @@ swift_library(
         "-warnings-as-errors",
     ],
     deps = [
+        "//Nagram/SensitiveMedia:NagramSensitiveMedia", # MARK: NAGRAM
         "//submodules/AsyncDisplayKit:AsyncDisplayKit",
         "//submodules/TelegramUI/Components/MessageWidget/MessageWidgetStorage",
         "//submodules/Display:Display",
@@ -34,6 +35,7 @@ swift_library(
         "//submodules/CheckNode",
         "//submodules/Markdown",
         "//submodules/ContextUI",
+        "//submodules/TelegramUI/Components/AlertComponent",
         "//submodules/AnimatedAvatarSetNode",
         "//submodules/AvatarNode",
         "//submodules/PhotoResources",
@@ -50,6 +52,7 @@ swift_library(
         "//submodules/TelegramUI/Components/HorizontalTabsComponent",
         "//submodules/TelegramUI/Components/LiquidLens",
         "//submodules/TelegramUI/Components/EdgeEffect",
+        "//submodules/TelegramUI/Components/ChatMediaSend",
     ],
     visibility = [
         "//visibility:public",

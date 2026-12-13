@@ -478,6 +478,8 @@ public final class MediaPickerScreenImpl: ViewController, MediaPickerScreen, Att
         fileprivate var modernCameraTapGestureRecognizer: UITapGestureRecognizer?
         fileprivate var cameraCellBranch: MediaPickerCameraCellBranch = .none
         fileprivate var modernCameraHasLivePreview = true
+        // MARK: NAGRAM
+        fileprivate var editorCameraPosition: Camera.Position = .back
         fileprivate var isModernCameraInvalidated = false
         fileprivate var isModernCameraHandedOff = false
         fileprivate var chatCameraCaptureState: Bool?
@@ -562,6 +564,7 @@ public final class MediaPickerScreenImpl: ViewController, MediaPickerScreen, Att
             self.warpView = controller.warpContentsOnEdges ? WarpView(frame: CGRect()) : nil
             if controller.usesMediaGridV2, let interaction = controller.interaction {
                 let initialTheme = controller.presentationData.theme
+                let initialPresentationData = controller.presentationData
                 self.gridHost = MediaPickerMediaGridHost(
                     interaction: interaction,
                     mode: mediaPickerGridModeConfiguration(controller.gridModeKind),
@@ -570,6 +573,9 @@ public final class MediaPickerScreenImpl: ViewController, MediaPickerScreen, Att
                     enableAnimations: controller.context.sharedContext.energyUsageSettings.fullTranslucency,
                     getTheme: { [weak controller] in
                         return controller?.presentationData.theme ?? initialTheme
+                    },
+                    getPresentationData: { [weak controller] in
+                        return controller?.presentationData ?? initialPresentationData
                     },
                     selectionPanBegan: { [weak controller] in
                         controller?.cancelPanGesture()
@@ -950,16 +956,23 @@ public final class MediaPickerScreenImpl: ViewController, MediaPickerScreen, Att
                 let tapGestureRecognizer = UITapGestureRecognizer(target: self, action: #selector(self.cameraTapped))
                 cameraPreviewView.addGestureRecognizer(tapGestureRecognizer)
                 self.modernCameraTapGestureRecognizer = tapGestureRecognizer
-                
-                let _ = (cameraPreviewView.isPreviewing
-                |> filter { $0 }
-                |> take(1)
-                |> deliverOnMainQueue).startStandalone(next: { [weak self] _ in
-                    self?.modernCameraView?.removePlaceholder(delay: 0.35)
-                })
-                
+
+                let enableAnimations = controller.context.sharedContext.energyUsageSettings.fullTranslucency && !NagramSettings.shared.disableGalleryCameraPreview // MARK: NAGRAM
+                self.modernCameraHasLivePreview = enableAnimations
+
+                // MARK: NAGRAM — without a live preview, defer creating the camera until the user taps the cell
+                // so opening the gallery never initializes AVCaptureSession or triggers the green camera indicator.
+                if enableAnimations {
+                    let _ = (cameraPreviewView.isPreviewing
+                    |> filter { $0 }
+                    |> take(1)
+                    |> deliverOnMainQueue).startStandalone(next: { [weak self] _ in
+                        self?.modernCameraView?.removePlaceholder(delay: 0.35)
+                    })
+                }
+
                 self.cameraWrapperView.addSubview(cameraPreviewView)
-                
+
                 self.cameraActivateAreaNode.activate = { [weak self] in
                     self?.cameraTapped()
                     return true
@@ -969,28 +982,19 @@ public final class MediaPickerScreenImpl: ViewController, MediaPickerScreen, Att
                 }
                 self.gridHost.headerHostNode.addSubnode(self.cameraActivateAreaNode)
                 
-                let camera = cameraImpl.makeCamera(
-                    configuration: Camera.Configuration(
-                        preset: .hd1920x1080,
-                        position: .back,
-                        isDualEnabled: false,
-                        audio: false,
-                        photo: true,
-                        metadata: true,
-                        captureMode: .photo
-                    ),
-                    previewView: cameraPreviewView,
-                    secondaryPreviewView: nil
-                )
-                self.modernCamera = camera
-                let enableAnimations = controller.context.sharedContext.energyUsageSettings.fullTranslucency && !NagramSettings.shared.disableGalleryCameraPreview // MARK: NAGRAM
-                self.modernCameraHasLivePreview = enableAnimations
+                if enableAnimations {
+                    self.modernCamera = self.makeChatCamera(previewView: cameraPreviewView)
+                }
             case .editorCamera:
                 let cameraImpl = LegacyCameraImpl.shared
                 var cameraPosition: Camera.Position = .back
                 if case .assets(nil, .createAvatar) = controller.subject {
                     cameraPosition = .front
                 }
+                // MARK: NAGRAM
+                self.editorCameraPosition = cameraPosition
+                let enablePreview = !NagramSettings.shared.disableGalleryCameraPreview
+                self.modernCameraHasLivePreview = enablePreview
                 
                 let cameraPreviewView = cameraImpl.makeCameraSimplePreviewView(frame: .zero, main: true, roundVideo: false)
                 cameraPreviewView.resetPlaceholder(front: cameraPosition == .front)
@@ -1000,44 +1004,37 @@ public final class MediaPickerScreenImpl: ViewController, MediaPickerScreen, Att
                 cameraPreviewView.addGestureRecognizer(tapGestureRecognizer)
                 self.modernCameraTapGestureRecognizer = tapGestureRecognizer
                 
-                if #available(iOS 13.0, *) {
-                    let _ = (cameraPreviewView.isPreviewing
-                    |> filter { $0 }
-                    |> take(1)
-                    |> deliverOnMainQueue).startStandalone(next: { [weak self] _ in
-                        self?.modernCameraView?.removePlaceholder(delay: 0.35)
-                    })
-                } else {
-                    Queue.mainQueue().after(0.35) {
-                        cameraPreviewView.removePlaceholder(delay: 0.15)
+                if enablePreview {
+                    if #available(iOS 13.0, *) {
+                        let _ = (cameraPreviewView.isPreviewing
+                        |> filter { $0 }
+                        |> take(1)
+                        |> deliverOnMainQueue).startStandalone(next: { [weak self] _ in
+                            self?.modernCameraView?.removePlaceholder(delay: 0.35)
+                        })
+                    } else {
+                        Queue.mainQueue().after(0.35) {
+                            cameraPreviewView.removePlaceholder(delay: 0.15)
+                        }
                     }
                 }
                 
                 self.cameraWrapperView.addSubview(cameraPreviewView)
                 
-                let setupCamera = {
-                    let camera = cameraImpl.makeCamera(
-                        configuration: Camera.Configuration(
-                            preset: .hd1920x1080,
-                            position: cameraPosition,
-                            isDualEnabled: false,
-                            audio: false,
-                            photo: true,
-                            metadata: false
-                        ),
-                        previewView: cameraPreviewView,
-                        secondaryPreviewView: nil
-                    )
-                    self.modernCamera = camera
-                    camera.startCapture()
-                }
-                
-                if case .assets(nil, .createAvatar) = controller.subject {
-                    Queue.mainQueue().after(0.4, {
+                if enablePreview {
+                    let setupCamera = {
+                        let camera = self.makeEditorCamera(previewView: cameraPreviewView, position: cameraPosition)
+                        self.modernCamera = camera
+                        camera.startCapture()
+                    }
+                    
+                    if case .assets(nil, .createAvatar) = controller.subject {
+                        Queue.mainQueue().after(0.4, {
+                            setupCamera()
+                        })
+                    } else {
                         setupCamera()
-                    })
-                } else {
-                    setupCamera()
+                    }
                 }
             case .none:
                 if (cameraCellSubject == .sticker || cameraCellSubject == .avatar) && !isIpad {
@@ -1128,8 +1125,40 @@ public final class MediaPickerScreenImpl: ViewController, MediaPickerScreen, Att
             self.selectionGesture = selectionGesture
         }
         
+        // MARK: NAGRAM
+        private func makeChatCamera(previewView: CameraSimplePreviewView) -> CameraProtocol {
+            return LegacyCameraImpl.shared.makeCamera(
+                configuration: Camera.Configuration(
+                    preset: .hd1920x1080,
+                    position: .back,
+                    isDualEnabled: false,
+                    audio: false,
+                    photo: true,
+                    metadata: true,
+                    captureMode: .photo
+                ),
+                previewView: previewView,
+                secondaryPreviewView: nil
+            )
+        }
+
+        private func makeEditorCamera(previewView: CameraSimplePreviewView, position: Camera.Position) -> CameraProtocol {
+            return LegacyCameraImpl.shared.makeCamera(
+                configuration: Camera.Configuration(
+                    preset: .hd1920x1080,
+                    position: position,
+                    isDualEnabled: false,
+                    audio: false,
+                    photo: true,
+                    metadata: false
+                ),
+                previewView: previewView,
+                secondaryPreviewView: nil
+            )
+        }
+
         @objc private func cameraTapped() {
-            guard let camera = self.modernCamera, let previewView = self.modernCameraView else {
+            guard let previewView = self.modernCameraView else {
                 return
             }
             let isChatCamera = self.cameraCellBranch == .chatCamera
@@ -1138,9 +1167,33 @@ public final class MediaPickerScreenImpl: ViewController, MediaPickerScreen, Att
                     return
                 }
                 self.dismissInput()
-                if !self.modernCameraHasLivePreview {
-                    camera.startCapture()
-                }
+            }
+            // MARK: NAGRAM — lazily instantiate camera on tap when live preview is disabled.
+            let camera: CameraProtocol
+            if let existingCamera = self.modernCamera {
+                camera = existingCamera
+            } else if isChatCamera {
+                let newCamera = self.makeChatCamera(previewView: previewView)
+                self.modernCamera = newCamera
+                camera = newCamera
+            } else if self.cameraCellBranch == .editorCamera {
+                let newCamera = self.makeEditorCamera(previewView: previewView, position: self.editorCameraPosition)
+                self.modernCamera = newCamera
+                camera = newCamera
+            } else {
+                return
+            }
+            if !self.modernCameraHasLivePreview {
+                previewView.isEnabled = true
+                camera.startCapture()
+                let _ = (previewView.isPreviewing
+                |> filter { $0 }
+                |> take(1)
+                |> deliverOnMainQueue).startStandalone(next: { [weak previewView] _ in
+                    previewView?.removePlaceholder(delay: 0.0)
+                })
+            }
+            if isChatCamera {
                 self.isModernCameraHandedOff = true
                 self.chatCameraCaptureState = nil
             }
@@ -1152,15 +1205,34 @@ public final class MediaPickerScreenImpl: ViewController, MediaPickerScreen, Att
                     parentView: self.cameraWrapperView,
                     restore: { [weak self, weak previewView] in
                         guard let self else {
+                            camera.stopCapture(invalidate: true)
                             return
                         }
                         if isChatCamera {
                             self.isModernCameraHandedOff = false
                             self.chatCameraCaptureState = nil
-                            if !self.isModernCameraInvalidated {
-                                let _ = camera.setCaptureMode(.photo).startStandalone()
+                            if !self.modernCameraHasLivePreview {
+                                // MARK: NAGRAM — tear down the lazily created session after returning from camera.
+                                previewView?.resetPlaceholder(front: false)
+                                previewView?.isEnabled = false
+                                camera.stopCapture(invalidate: true)
+                                if self.modernCamera === camera {
+                                    self.modernCamera = nil
+                                }
+                            } else {
+                                if !self.isModernCameraInvalidated {
+                                    let _ = camera.setCaptureMode(.photo).startStandalone()
+                                }
+                                self.updateIsCameraActive()
                             }
-                            self.updateIsCameraActive()
+                        } else if !self.modernCameraHasLivePreview {
+                            // MARK: NAGRAM — tear down the lazily created editor camera after returning.
+                            previewView?.resetPlaceholder(front: self.editorCameraPosition == .front)
+                            previewView?.isEnabled = false
+                            camera.stopCapture(invalidate: true)
+                            if self.modernCamera === camera {
+                                self.modernCamera = nil
+                            }
                         }
                         self.modernCameraTapGestureRecognizer?.isEnabled = true
                         if let previewView {
@@ -4881,33 +4953,29 @@ public func avatarMediaPickerController(
             (context.sharedContext.mainWindow?.viewController as? NavigationController)?.topViewController?.present(picker, animated: true, completion: nil)
         }
         let presentationData = avatarPresentationData
-        let controller = ActionSheetController(presentationData: presentationData)
-        let dismissAction: () -> Void = { [weak controller] in
-            controller?.dismissAnimated()
-        }
-        
-        var items: [ActionSheetButtonItem] = [
-            ActionSheetButtonItem(title: presentationData.strings.Settings_SetNewProfilePhotoOrVideo, color: .accent, action: {
-                dismissAction()
+        var actions: [AlertScreen.Action] = [
+            AlertScreen.Action(title: presentationData.strings.Settings_SetNewProfilePhotoOrVideo, type: .default, action: {
                 openMediaPicker()
             })
         ]
         if allowsEmojiAvatar {
-            items.append(ActionSheetButtonItem(title: presentationData.strings.ProfilePhoto_SetEmoji, color: .accent, action: {
-                dismissAction()
+            actions.append(AlertScreen.Action(title: presentationData.strings.ProfilePhoto_SetEmoji, type: .default, action: {
                 completion(nil, nil, CGRect(), nil, false, { _ in return nil }, {})
             }))
         }
         if canDelete {
-            items.append(ActionSheetButtonItem(title: presentationData.strings.MediaPicker_RemovePhoto, color: .destructive, action: {
-                dismissAction()
+            actions.append(AlertScreen.Action(title: presentationData.strings.MediaPicker_RemovePhoto, type: .destructive, action: {
                 performDelete()
             }))
         }
-        controller.setItemGroups([
-            ActionSheetItemGroup(items: items),
-            ActionSheetItemGroup(items: [ActionSheetButtonItem(title: presentationData.strings.Common_Cancel, action: { dismissAction() })])
-        ])
+        actions.append(AlertScreen.Action(title: presentationData.strings.Common_Cancel))
+        let controller = AlertScreen(
+            configuration: AlertScreen.Configuration(actionAlignment: .vertical),
+            title: presentationData.strings.Privacy_ProfilePhoto,
+            text: "",
+            actions: actions,
+            updatedPresentationData: (initial: presentationData, signal: .single(presentationData))
+        )
         return (controller, holder)
     } else {
         let presentationData = avatarPresentationData

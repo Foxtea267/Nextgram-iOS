@@ -9,18 +9,64 @@ import AppBundle
 import NagramSettings // MARK: NAGRAM
 
 // MARK: NAGRAM
-private func nagramReduceGlassTransparencyEnabled(settings: GlassOverlayTransparencySettings) -> Bool {
-    return settings.followsSystemTransparency && isReduceTransparencyEnabled()
+func nagramReduceGlassTransparencyEnabled(
+    settings: GlassOverlayTransparencySettings,
+    systemReduceTransparency: Bool = isReduceTransparencyEnabled()
+) -> Bool {
+    return settings.followsSystemTransparency && systemReduceTransparency
 }
 
-private func nagramAdjustedNativeGlassTintColor(_ color: UIColor, settings: GlassOverlayTransparencySettings) -> UIColor {
+func nagramResolvedNativeGlassEffect(
+    tintColor: GlassBackgroundView.TintColor,
+    isDark: Bool,
+    settings: GlassOverlayTransparencySettings
+) -> (isClear: Bool, color: UIColor?) {
+    let nativeTint = tintColor.nativeEffect(isDark: isDark)
+    if settings.followsSystemTransparency || settings.tintStrength >= 1.0 - CGFloat.ulpOfOne {
+        return nativeTint
+    }
+    let strength = settings.tintStrength
+    if strength <= CGFloat.ulpOfOne {
+        return (true, nil)
+    }
+    switch tintColor.kind {
+    case .panel, .untinted:
+        let baseWhite: CGFloat = isDark ? 0.14 : 1.0
+        let maxAlpha: CGFloat = isDark ? 0.28 : 0.42
+        return (true, UIColor(white: baseWhite, alpha: maxAlpha * strength))
+    case .clear:
+        let adjusted = nativeTint.color.flatMap { color -> UIColor? in
+            let alpha = color.alpha * strength
+            return alpha > CGFloat.ulpOfOne ? color.withAlphaComponent(alpha) : nil
+        }
+        return (true, adjusted)
+    case let .custom(style, color):
+        let alpha = color.alpha * strength
+        let adjusted = alpha > CGFloat.ulpOfOne ? color.withAlphaComponent(alpha) : nil
+        return ((style == .clear) || (strength < 0.5), adjusted)
+    }
+}
+
+func nagramAdjustedLegacyGlassColor(
+    _ color: UIColor,
+    isDark: Bool,
+    isClearKind: Bool,
+    settings: GlassOverlayTransparencySettings,
+    reduceTransparencyEnabled: Bool
+) -> UIColor {
+    if reduceTransparencyEnabled {
+        if isClearKind && color.alpha <= CGFloat.ulpOfOne {
+            return UIColor(white: isDark ? 0.14 : 0.94, alpha: 1.0)
+        }
+        return color.withAlphaComponent(1.0)
+    }
     if settings.followsSystemTransparency {
         return color
     }
     return color.withAlphaComponent(color.alpha * settings.tintStrength)
 }
 
-private func nagramUseClearNativeGlass(settings: GlassOverlayTransparencySettings) -> Bool {
+func nagramUseClearLegacyGlass(settings: GlassOverlayTransparencySettings) -> Bool {
     return !settings.followsSystemTransparency && settings.tintStrength <= CGFloat.ulpOfOne
 }
 
@@ -65,6 +111,65 @@ private final class ContentContainer: UIView {
             subview.tintMask.removeFromSuperview()
         }
     }
+}
+
+/// VoiceOver: what a glass view that opts in (`listsShownContentForAccessibility`, the chat input panel's) lists itself.
+/// UIKit walks a visual effect view's content view as it is, so what the glass holds but does not show is in its order:
+/// the input panel's send button scaled out to 0.001 (a 0.04 pt "Send"), its faded-out accessory buttons, the hidden bot
+/// "Start" button. This keeps what the ASDK collector keeps (`_ASDisplayViewAccessiblity.mm`) except its culling to the visible
+/// rect (a glass chip scrolled out of view must stay reachable): shown views (not hidden, alpha at least 0.01, not
+/// `accessibilityElementsHidden`), elements and clipping containers only with a visible size, in reading order (by rows
+/// rather than its strict top-then-left).
+private func glassAccessibilityElements(_ views: [UIView]) -> [Any] {
+    var shown: [(view: UIView, frame: CGRect)] = []
+    for view in views {
+        if view.isHidden || view.alpha < 0.01 || view.accessibilityElementsHidden {
+            continue
+        }
+        // In the glass view's coordinates: the content view fills it from its origin, and converting through the
+        // effect view's internals does not give a usable rect while they have no size yet.
+        let frame = view.frame
+        if view.isAccessibilityElement || view.clipsToBounds {
+            if frame.width < 1.0 || frame.height < 1.0 {
+                continue
+            }
+        }
+        shown.append((view, frame))
+    }
+    // Reading order: rows from the top, each from the left (lines starting at one x from the top). A view joins a row
+    // when they overlap vertically by at least half the shorter height, so a field grown to several lines reads between
+    // the buttons aligned to its last line.
+    let byTop = shown.enumerated().sorted(by: { lhs, rhs in
+        if lhs.element.frame.minY != rhs.element.frame.minY {
+            return lhs.element.frame.minY < rhs.element.frame.minY
+        }
+        return lhs.offset < rhs.offset
+    })
+    var rows: [(minY: CGFloat, maxY: CGFloat, items: [(offset: Int, element: (view: UIView, frame: CGRect))])] = []
+    for item in byTop {
+        let frame = item.element.frame
+        if let last = rows.last {
+            let overlap = min(last.maxY, frame.maxY) - max(last.minY, frame.minY)
+            if overlap >= 0.0 && overlap >= 0.5 * min(frame.height, last.maxY - last.minY) {
+                rows[rows.count - 1] = (min(last.minY, frame.minY), max(last.maxY, frame.maxY), last.items + [item])
+                continue
+            }
+        }
+        rows.append((frame.minY, frame.maxY, [item]))
+    }
+    var result: [Any] = []
+    for row in rows {
+        result.append(contentsOf: row.items.sorted(by: { lhs, rhs in
+            if lhs.element.frame.minX != rhs.element.frame.minX {
+                return lhs.element.frame.minX < rhs.element.frame.minX
+            }
+            if lhs.element.frame.minY != rhs.element.frame.minY {
+                return lhs.element.frame.minY < rhs.element.frame.minY
+            }
+            return lhs.offset < rhs.offset
+        }).map { $0.element.view })
+    }
+    return result
 }
 
 public class GlassBackgroundView: UIView {
@@ -542,7 +647,8 @@ public class GlassBackgroundView: UIView {
     }
     
     private let foregroundView: UIImageView?
-    private let shadowView: UIImageView?
+    /// The custom glass's shadow image (internal for the tests).
+    let shadowView: UIImageView?
     
     private let maskContainerView: UIView
     public let maskContentView: UIView
@@ -597,16 +703,24 @@ public class GlassBackgroundView: UIView {
         nativeView.frame = CGRect(origin: CGPoint(), size: size)
         let clippingContext = ClippingShapeContext(view: nativeView)
         clippingContext.update(shape: shape, size: size, transition: .immediate)
+        // The new view goes into the window first: the content then moves without leaving the window, so a text field
+        // in it keeps the keyboard.
+        nativeParamsView.insertSubview(nativeView, aboveSubview: previous)
         for subview in previous.contentView.subviews {
             nativeView.contentView.addSubview(subview)
         }
-        nativeParamsView.insertSubview(nativeView, aboveSubview: previous)
         previous.removeFromSuperview()
         self.nativeView = nativeView
         self.nativeViewClippingContext = clippingContext
     }
     
     public private(set) var params: Params?
+    /// The shape the legacy shadow image was drawn for (the clamped radii for a custom one).
+    private var shadowImageShape: Shape?
+    // MARK: NAGRAM
+    private var appliedNativeGlassIsClear: Bool?
+    private var lastUpdateInputs: (size: CGSize, shape: Shape, isDark: Bool, tintColor: TintColor, isInteractive: Bool, isVisible: Bool)?
+    private var transparencySettingsObserver: NSObjectProtocol?
 
     public static var useCustomGlassImpl: Bool = false
 
@@ -641,6 +755,7 @@ public class GlassBackgroundView: UIView {
             let nativeView = UIVisualEffectView(effect: glassEffect)
             self.nativeViewClippingContext = ClippingShapeContext(view: nativeView)
             self.nativeView = nativeView
+            self.appliedNativeGlassIsClear = false // MARK: NAGRAM
             
             let nativeParamsView = EffectSettingsContainerView(frame: CGRect())
             self.nativeParamsView = nativeParamsView
@@ -699,6 +814,32 @@ public class GlassBackgroundView: UIView {
         if let legacyHighlightContainerView = self.legacyHighlightContainerView {
             self.addSubview(legacyHighlightContainerView)
         }
+
+        // MARK: NAGRAM
+        self.transparencySettingsObserver = NotificationCenter.default.addObserver(
+            forName: glassOverlayTransparencySettingsDidChangeNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            guard let self, let inputs = self.lastUpdateInputs else {
+                return
+            }
+            self.update(
+                size: inputs.size,
+                shape: inputs.shape,
+                isDark: inputs.isDark,
+                tintColor: inputs.tintColor,
+                isInteractive: inputs.isInteractive,
+                isVisible: inputs.isVisible,
+                transition: .immediate
+            )
+        }
+    }
+
+    deinit {
+        if let transparencySettingsObserver = self.transparencySettingsObserver {
+            NotificationCenter.default.removeObserver(transparencySettingsObserver)
+        }
     }
     
     required public init?(coder: NSCoder) {
@@ -706,6 +847,28 @@ public class GlassBackgroundView: UIView {
     }
     
     @objc private func onHighlightGesture(_ recognizer: GlassHighlightGestureRecognizer) {
+    }
+    
+    /// VoiceOver lists only the content this glass shows, in reading order (`glassAccessibilityElements`), rather than
+    /// UIKit's walk of its content view. Off by default; the chat input panel turns it on for its glass.
+    public var listsShownContentForAccessibility: Bool = false
+
+    override public var accessibilityElements: [Any]? {
+        get {
+            if !self.listsShownContentForAccessibility {
+                return super.accessibilityElements
+            }
+            var views = self.contentView.subviews
+            for subview in self.subviews {
+                if subview === self.shadowView || subview === self.nativeParamsView || subview === self.legacyView || subview === self.foregroundView || subview === self.contentContainer || subview === self.legacyHighlightContainerView {
+                    continue
+                }
+                views.append(subview)
+            }
+            return glassAccessibilityElements(views)
+        } set(value) {
+            super.accessibilityElements = value
+        }
     }
     
     override public func hitTest(_ point: CGPoint, with event: UIEvent?) -> UIView? {
@@ -741,11 +904,15 @@ public class GlassBackgroundView: UIView {
     }
 
     func update(size: CGSize, shape: Shape, isDark: Bool, tintColor: TintColor, isInteractive: Bool = false, isVisible: Bool = true, transition: ComponentTransition) {
+        self.lastUpdateInputs = (size: size, shape: shape, isDark: isDark, tintColor: tintColor, isInteractive: isInteractive, isVisible: isVisible) // MARK: NAGRAM
         let effectiveIsInteractive = isInteractive && NagramSettings.shared.controlHighlightEnabled // MARK: NAGRAM
         let transparencySettings = currentGlassOverlayTransparencySettings() // MARK: NAGRAM
         let reduceTransparencyEnabled = nagramReduceGlassTransparencyEnabled(settings: transparencySettings) // MARK: NAGRAM
         
         if let glassHighlightRecognizer = self.glassHighlightRecognizer {
+            if !effectiveIsInteractive {
+                glassHighlightRecognizer.reset() // MARK: NAGRAM
+            }
             glassHighlightRecognizer.isEnabled = effectiveIsInteractive
         }
         
@@ -773,7 +940,7 @@ public class GlassBackgroundView: UIView {
             let style: LegacyGlassView.Style
             switch tintColor.kind {
             case .panel, .untinted:
-                style = .normal
+                style = nagramUseClearLegacyGlass(settings: transparencySettings) ? .clear : .normal // MARK: NAGRAM
             case .clear:
                 style = .clear
             case let .custom(styleValue, _):
@@ -781,12 +948,12 @@ public class GlassBackgroundView: UIView {
                 case .clear:
                     style = .clear
                 case .default:
-                    style = .normal
+                    style = nagramUseClearLegacyGlass(settings: transparencySettings) ? .clear : .normal // MARK: NAGRAM
                 }
             }
             legacyView.update(size: size, shape: shape, style: style, transition: transition)
             transition.setFrame(view: legacyView, frame: CGRect(origin: CGPoint(), size: size))
-            transition.setAlpha(view: legacyView, alpha: isVisible ? 1.0 : 0.0)
+            transition.setAlpha(view: legacyView, alpha: isVisible && !reduceTransparencyEnabled ? 1.0 : 0.0) // MARK: NAGRAM
             
             transition.setPosition(view: self.contentView, position: CGPoint(x: size.width * 0.5, y: size.height * 0.5))
             transition.setBounds(view: self.contentView, bounds: CGRect(origin: CGPoint(), size: size))
@@ -818,7 +985,7 @@ public class GlassBackgroundView: UIView {
                 animateIn = true
             }
             
-            innerBackgroundView.backgroundColor = innerColor
+            innerBackgroundView.backgroundColor = nagramAdjustedLegacyGlassColor(innerColor, isDark: isDark, isClearKind: false, settings: transparencySettings, reduceTransparencyEnabled: reduceTransparencyEnabled) // MARK: NAGRAM
             innerBackgroundTransition.setFrame(view: innerBackgroundView, frame: innerBackgroundFrame)
             innerBackgroundTransition.setCornerRadius(layer: innerBackgroundView.layer, cornerRadius: innerBackgroundRadius)
             
@@ -842,21 +1009,43 @@ public class GlassBackgroundView: UIView {
             self.params = params
             
             if let shadowView = self.shadowView {
+                // The shadow image depends on the shape it draws alone (its 40 pt blur is the costly drawing): a
+                // change of tint, variant or visibility keeps it.
+                let shadowShape: Shape
                 switch shape {
-                case let .roundedRect(cornerRadius):
-                    shadowView.image = Self.generateLegacyShadowImage(cornerRadius: cornerRadius, shadowInset: shadowInset)
+                case .roundedRect:
+                    shadowShape = shape
                 case let .customRoundedRect(cornerRadii):
-                    shadowView.image = Self.generateLegacyShadowImage(cornerRadii: GlassBackgroundView.clampedCornerRadii(size: size, cornerRadii: cornerRadii), shadowInset: shadowInset)
+                    shadowShape = .customRoundedRect(cornerRadii: GlassBackgroundView.clampedCornerRadii(size: size, cornerRadii: cornerRadii))
                 }
-                transition.setAlpha(view: shadowView, alpha: isVisible ? 1.0 : 0.0)
+                if shadowShape != self.shadowImageShape || shadowView.image == nil {
+                    self.shadowImageShape = shadowShape
+                    switch shadowShape {
+                    case let .roundedRect(cornerRadius):
+                        shadowView.image = Self.generateLegacyShadowImage(cornerRadius: cornerRadius, shadowInset: shadowInset)
+                    case let .customRoundedRect(cornerRadii):
+                        shadowView.image = Self.generateLegacyShadowImage(cornerRadii: cornerRadii, shadowInset: shadowInset)
+                    }
+                }
+                let shadowAlpha: CGFloat // MARK: NAGRAM
+                if !isVisible || reduceTransparencyEnabled {
+                    shadowAlpha = 0.0
+                } else if transparencySettings.followsSystemTransparency {
+                    shadowAlpha = 1.0
+                } else {
+                    shadowAlpha = transparencySettings.tintStrength
+                }
+                transition.setAlpha(view: shadowView, alpha: shadowAlpha) // MARK: NAGRAM
             }
             
             if let foregroundView = self.foregroundView {
                 let fillColor: UIColor
                 let borderWidthFactor: CGFloat
+                let isClearKind: Bool // MARK: NAGRAM
                 switch tintColor.kind {
                 case .panel, .untinted:
                     borderWidthFactor = 1.0
+                    isClearKind = false
                     if isDark {
                         fillColor = UIColor(white: 1.0, alpha: 1.0).mixedWith(.black, alpha: 1.0 - 0.11).withAlphaComponent(0.85)
                     } else {
@@ -864,21 +1053,25 @@ public class GlassBackgroundView: UIView {
                     }
                 case .clear:
                     borderWidthFactor = 2.0
+                    isClearKind = true
                     fillColor = UIColor(white: 1.0, alpha: 0.0)
                 case let .custom(style, color):
                     fillColor = color
                     switch style {
                     case .clear:
                         borderWidthFactor = 2.0
+                        isClearKind = true
                     case .default:
                         borderWidthFactor = 1.0
+                        isClearKind = false
                     }
                 }
+                let effectiveFillColor = nagramAdjustedLegacyGlassColor(fillColor, isDark: isDark, isClearKind: isClearKind, settings: transparencySettings, reduceTransparencyEnabled: reduceTransparencyEnabled) // MARK: NAGRAM
                 switch shape {
                 case let .roundedRect(cornerRadius):
-                    foregroundView.image = GlassBackgroundView.generateLegacyGlassImage(size: CGSize(width: cornerRadius * 2.0, height: cornerRadius * 2.0), inset: shadowInset, borderWidthFactor: borderWidthFactor, isDark: isDark, fillColor: fillColor)
+                    foregroundView.image = GlassBackgroundView.generateLegacyGlassImage(size: CGSize(width: cornerRadius * 2.0, height: cornerRadius * 2.0), inset: shadowInset, borderWidthFactor: borderWidthFactor, isDark: isDark, fillColor: effectiveFillColor)
                 case let .customRoundedRect(cornerRadii):
-                    foregroundView.image = GlassBackgroundView.generateLegacyGlassImage(cornerRadii: GlassBackgroundView.clampedCornerRadii(size: size, cornerRadii: cornerRadii), inset: shadowInset, borderWidthFactor: borderWidthFactor, isDark: isDark, fillColor: fillColor)
+                    foregroundView.image = GlassBackgroundView.generateLegacyGlassImage(cornerRadii: GlassBackgroundView.clampedCornerRadii(size: size, cornerRadii: cornerRadii), inset: shadowInset, borderWidthFactor: borderWidthFactor, isDark: isDark, fillColor: effectiveFillColor)
                 }
                 #if DEBUG
                 //foregroundView.image = nil
@@ -888,17 +1081,20 @@ public class GlassBackgroundView: UIView {
                 if let nativeView = self.nativeView {
                     if #available(iOS 26.0, *) {
                         var glassEffect: UIGlassEffect?
+                        var resolvedNativeIsClear: Bool? // MARK: NAGRAM
                         
                         if isVisible {
-                            let nativeTint = tintColor.nativeEffect(isDark: isDark)
-                            // MARK: NAGRAM — the transparency setting may turn regular glass clear and adjusts every tint.
-                            let glassEffectValue = UIGlassEffect(style: nativeTint.isClear || nagramUseClearNativeGlass(settings: transparencySettings) ? .clear : .regular)
-                            glassEffectValue.tintColor = nativeTint.color.flatMap { nagramAdjustedNativeGlassTintColor($0, settings: transparencySettings) }
+                            // MARK: NAGRAM — resolve style (.clear vs .regular) and tint across all glass kinds.
+                            let resolvedNative = nagramResolvedNativeGlassEffect(tintColor: tintColor, isDark: isDark, settings: transparencySettings)
+                            let glassEffectValue = UIGlassEffect(style: resolvedNative.isClear ? .clear : .regular)
+                            glassEffectValue.tintColor = resolvedNative.color
                             glassEffectValue.isInteractive = effectiveIsInteractive
                             glassEffect = glassEffectValue
+                            resolvedNativeIsClear = resolvedNative.isClear
                         }
                         
                         if glassEffect == nil {
+                            self.appliedNativeGlassIsClear = nil // MARK: NAGRAM
                             if nativeView.effect is UIGlassEffect {
                                 if #available(iOS 26.1, *) {
                                     if transition.animation.isImmediate {
@@ -921,9 +1117,11 @@ public class GlassBackgroundView: UIView {
                         } else {
                             if transition.animation.isImmediate {
                                 nativeView.effect = glassEffect
+                                self.appliedNativeGlassIsClear = resolvedNativeIsClear // MARK: NAGRAM
                             } else {
-                                if let glassEffect, let currentEffect = nativeView.effect as? UIGlassEffect, currentEffect.tintColor == glassEffect.tintColor, currentEffect.isInteractive == glassEffect.isInteractive {
+                                if let glassEffect, let currentEffect = nativeView.effect as? UIGlassEffect, self.appliedNativeGlassIsClear == resolvedNativeIsClear, currentEffect.tintColor == glassEffect.tintColor, currentEffect.isInteractive == glassEffect.isInteractive { // MARK: NAGRAM
                                 } else {
+                                    self.appliedNativeGlassIsClear = resolvedNativeIsClear // MARK: NAGRAM
                                     transition.animateView {
                                         nativeView.effect = glassEffect
                                     }
@@ -1042,6 +1240,20 @@ public final class GlassBackgroundContainerView: UIView {
         
         if subview !== self.nativeParamsView && subview !== self.legacyView {
             assertionFailure()
+        }
+    }
+    
+    /// As `GlassBackgroundView.listsShownContentForAccessibility`.
+    public var listsShownContentForAccessibility: Bool = false
+
+    override public var accessibilityElements: [Any]? {
+        get {
+            if !self.listsShownContentForAccessibility {
+                return super.accessibilityElements
+            }
+            return glassAccessibilityElements(self.contentView.subviews)
+        } set(value) {
+            super.accessibilityElements = value
         }
     }
     

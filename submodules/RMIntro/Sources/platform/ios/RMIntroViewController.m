@@ -272,6 +272,10 @@ static bool RMIntroUseStaticLogoFallback() {
 
 - (void)startTimer
 {
+#if TARGET_OS_MACCATALYST
+    // Catalyst: the intro logo is static (no GL animation), so there is no render loop to drive.
+    return;
+#endif
     if (_updateAndRenderTimer == nil)
     {
         _updateAndRenderTimer = [NSTimer timerWithTimeInterval:1.0f / 60.0f target:self selector:@selector(updateAndRender) userInfo:nil repeats:true];
@@ -418,6 +422,45 @@ static bool RMIntroUseStaticLogoFallback() {
 
 - (void)loadGL
 {
+#if TARGET_OS_MACCATALYST
+    // Catalyst: OpenGL ES / GLKit do not exist on Mac Catalyst. Instead of the animated GL intro, show the static
+    // fallback: the sphere and paper-plane textures of the animation as plain image views, laid out exactly where the
+    // GLKView would be, so the rest of the intro (pages, page control, start button, snapshots) works unchanged.
+    if (!_isOpenGLLoaded)
+    {
+        bool isIpad = ([UIDevice currentDevice].userInterfaceIdiom == UIUserInterfaceIdiomPad);
+
+        CGFloat size = 200;
+        if (isIpad)
+            size *= 1.2;
+
+        int height = 50;
+        if (isIpad)
+            height += 138 / 2;
+
+        _glkView = [[UIView alloc] initWithFrame:CGRectMake(self.view.bounds.size.width / 2 - size / 2, height, size, size)];
+        _glkView.backgroundColor = _backgroundColor;
+        _glkView.autoresizingMask = UIViewAutoresizingFlexibleLeftMargin | UIViewAutoresizingFlexibleRightMargin;
+        _glkView.userInteractionEnabled = false;
+
+        UIImageView *sphereView = [[UIImageView alloc] initWithFrame:_glkView.bounds];
+        sphereView.image = [UIImage imageNamed:@"telegram_sphere.png"];
+        sphereView.contentMode = UIViewContentModeScaleAspectFit;
+        sphereView.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+        [_glkView addSubview:sphereView];
+
+        CGFloat planeWidth = floor(size * 0.41);
+        CGFloat planeHeight = floor(planeWidth * 74.0 / 82.0);
+        UIImageView *planeView = [[UIImageView alloc] initWithFrame:CGRectMake(floor((size - planeWidth) / 2.0), floor((size - planeHeight) / 2.0), planeWidth, planeHeight)];
+        planeView.image = [UIImage imageNamed:@"telegram_plane1.png"];
+        planeView.contentMode = UIViewContentModeScaleAspectFit;
+        planeView.autoresizingMask = UIViewAutoresizingFlexibleLeftMargin | UIViewAutoresizingFlexibleRightMargin | UIViewAutoresizingFlexibleTopMargin | UIViewAutoresizingFlexibleBottomMargin;
+        [_glkView addSubview:planeView];
+
+        [self.view addSubview:_glkView];
+        _isOpenGLLoaded = true;
+    }
+#else
     // MARK: NEXTGRAM — Use the bundled logo on devices as well as in the simulator.
     UIImage *logoImage = [UIImage imageNamed:@"NextgramPreview"];
     if (logoImage != nil || RMIntroUseStaticLogoFallback()) {
@@ -456,6 +499,7 @@ static bool RMIntroUseStaticLogoFallback() {
         [self startTimer];
         _isOpenGLLoaded = true;
     }
+#endif
 }
 
 - (void)freeGL
@@ -470,10 +514,12 @@ static bool RMIntroUseStaticLogoFallback() {
 
     [self stopTimer];
     
+#if !TARGET_OS_MACCATALYST // Catalyst: no EAGLContext; _glkView is a plain UIView
     if ([EAGLContext currentContext] == _glkView.context)
         [EAGLContext setCurrentContext:nil];
 
     _context = nil;
+#endif
     [_glkView removeFromSuperview];
     _glkView = nil;
     _isOpenGLLoaded = false;
@@ -558,10 +604,17 @@ static bool RMIntroUseStaticLogoFallback() {
         return snapshotView;
     }
     
+#if TARGET_OS_MACCATALYST
+    // Catalyst: no GLKView snapshot; snapshot the static logo view instead.
+    UIView *snapshotView = [_glkView snapshotViewAfterScreenUpdates:false];
+    snapshotView.frame = _glkView.frame;
+    return snapshotView;
+#else
     UIImage *image = _glkView.snapshot;
     UIImageView *imageView = [[UIImageView alloc] initWithFrame:_glkView.frame];
     imageView.image = image;
     return imageView;
+#endif
 }
 
 - (UIView *)createTextSnapshot {
@@ -764,7 +817,11 @@ static bool RMIntroUseStaticLogoFallback() {
 
 - (void)updateAndRender
 {
+#if TARGET_OS_MACCATALYST
+    // Catalyst: the logo is static; nothing to render.
+#else
     [_glkView display];
+#endif
 }
 
 - (void)dealloc
@@ -779,6 +836,9 @@ static bool RMIntroUseStaticLogoFallback() {
 
 - (void)setupGL
 {
+#if TARGET_OS_MACCATALYST
+    // Catalyst: OpenGL ES is unavailable on Mac Catalyst; the GL intro renderer is compiled out (see loadGL).
+#else
     [EAGLContext setCurrentContext:_glkView.context];
     
     UIColor *color = _backgroundColor;
@@ -807,10 +867,12 @@ static bool RMIntroUseStaticLogoFallback() {
     
     on_surface_created();
     on_surface_changed(200, 200, 1, 0,0,0,0,0);
+#endif
 }
 
 #pragma mark - GLKView delegate methods
 
+#if !TARGET_OS_MACCATALYST // Catalyst: no GLKView / GLKViewDelegate on Mac Catalyst
 - (void)glkView:(GLKView *)__unused view drawInRect:(CGRect)__unused rect
 {
     double time = CFAbsoluteTimeGetCurrent();
@@ -820,6 +882,7 @@ static bool RMIntroUseStaticLogoFallback() {
     
     on_draw_frame();
 }
+#endif
 
 static CGFloat x;
 static bool justEndDragging;
@@ -834,9 +897,11 @@ NSInteger _current_page_end;
 
 - (void)scrollViewDidScroll:(UIScrollView *)scrollView
 {
+#if !TARGET_OS_MACCATALYST // Catalyst: no GL animation to drive with the scroll offset
     CGFloat offset = (scrollView.contentOffset.x - _currentPage * scrollView.frame.size.width) / self.view.frame.size.width;
     
     set_scroll_offset((float)offset);
+#endif
     
     if (justEndDragging)
     {

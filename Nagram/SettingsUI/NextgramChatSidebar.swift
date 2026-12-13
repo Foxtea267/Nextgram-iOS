@@ -1,7 +1,7 @@
 import TelegramPresentationData
 import UIKit
 
-public final class NextgramChatSidebar: UIView {
+public final class NextgramChatSidebar: UIView, UIGestureRecognizerDelegate {
     public enum Style: Equatable {
         case drawer
         case panel
@@ -13,6 +13,7 @@ public final class NextgramChatSidebar: UIView {
     private let panelContent = UIStackView()
     private let contentShade = UIView()
     private var contentPreview: UIView?
+    private var buttonFlash: CALayer?
     private lazy var panGesture = UIPanGestureRecognizer(target: self, action: #selector(handlePan(_:)))
     private var panStartProgress: CGFloat = 0.0
     private var closing = false
@@ -24,7 +25,7 @@ public final class NextgramChatSidebar: UIView {
         self.accessibilityViewIsModal = true
         self.autoresizingMask = [.flexibleWidth, .flexibleHeight]
         self.clipsToBounds = true
-        self.panGesture.cancelsTouchesInView = false
+        self.panGesture.delegate = self
         self.addGestureRecognizer(self.panGesture)
         self.transitionView.translatesAutoresizingMaskIntoConstraints = false
         self.addSubview(self.transitionView)
@@ -136,10 +137,10 @@ public final class NextgramChatSidebar: UIView {
             contentView = fallback
         }
         let button = UIButton(type: .system)
-        button.setImage(UIImage(systemName: "magnifyingglass", withConfiguration: UIImage.SymbolConfiguration(pointSize: 20.0, weight: .medium)), for: .normal)
+        button.setImage(UIImage(systemName: "magnifyingglass", withConfiguration: UIImage.SymbolConfiguration(pointSize: 17.0, weight: .medium)), for: .normal)
         button.tintColor = theme.list.itemPrimaryTextColor
         button.accessibilityLabel = title
-        button.addAction(UIAction { _ in action() }, for: .touchUpInside)
+        button.addAction(UIAction { [weak self] _ in self?.close(completion: action) }, for: .touchUpInside)
         button.translatesAutoresizingMaskIntoConstraints = false
         contentView.addSubview(button)
         NSLayoutConstraint.activate([
@@ -153,29 +154,28 @@ public final class NextgramChatSidebar: UIView {
         return container
     }
 
-    public func open(in view: UIView) {
+    public func open(in view: UIView, sourceView: UIView? = nil) {
         self.frame = view.bounds
-        self.prepareContentPreview(in: view)
+        let reduceMotion = UIAccessibility.isReduceMotionEnabled
+        if !reduceMotion {
+            self.prepareContentPreview(in: view, sourceView: sourceView)
+        }
         view.addSubview(self)
         self.layoutIfNeeded()
-        let reduceMotion = UIAccessibility.isReduceMotionEnabled
-        if self.contentPreview != nil {
-            self.panel.alpha = reduceMotion ? 0.0 : 1.0
-        } else {
+        if self.contentPreview == nil {
             self.backdrop.alpha = 0.0
         }
-        if !reduceMotion {
+        if reduceMotion {
+            self.panel.alpha = 0.0
+        } else {
             self.setClosedPosition()
         }
+        self.flashSidebarButton()
         let animations = {
             self.backdrop.alpha = 1.0
-            self.transitionView.transform = .identity
+            self.applyDismissProgress(0.0)
             self.panel.transform = .identity
-            self.panelContent.transform = .identity
             self.panel.alpha = 1.0
-            self.contentPreview?.transform = .identity
-            self.contentPreview?.layer.cornerRadius = 48.0
-            self.contentShade.alpha = 1.0
         }
         let completion: (Bool) -> Void = { [weak self] _ in
             if let self, !self.closing {
@@ -184,9 +184,10 @@ public final class NextgramChatSidebar: UIView {
         }
         if reduceMotion {
             UIView.animate(withDuration: 0.15, delay: 0.0, options: [.beginFromCurrentState], animations: animations, completion: completion)
+        } else if self.contentPreview != nil {
+            UIView.animate(withDuration: 0.30, delay: 0.0, usingSpringWithDamping: 0.95, initialSpringVelocity: 0.0, options: [.beginFromCurrentState, .allowUserInteraction], animations: animations, completion: completion)
         } else {
-            // Fast start and a soft settle, like the reference recording. // MARK: NEXTGRAM
-            UIView.animate(withDuration: self.contentPreview == nil ? 0.22 : 0.30, delay: 0.0, usingSpringWithDamping: 0.94, initialSpringVelocity: 0.0, options: [.beginFromCurrentState, .allowUserInteraction], animations: animations, completion: completion)
+            UIView.animate(withDuration: 0.22, delay: 0.0, usingSpringWithDamping: 0.94, initialSpringVelocity: 0.0, options: [.beginFromCurrentState, .allowUserInteraction], animations: animations, completion: completion)
         }
     }
 
@@ -195,7 +196,8 @@ public final class NextgramChatSidebar: UIView {
         self.closing = true
         self.isUserInteractionEnabled = false
         let reduceMotion = UIAccessibility.isReduceMotionEnabled
-        UIView.animate(withDuration: animated ? 0.24 : 0.0, delay: 0.0, options: [.beginFromCurrentState, .curveEaseOut], animations: {
+        let duration = self.contentPreview != nil ? 0.14 + 0.12 * Double(1.0 - self.currentDismissProgress) : 0.24
+        UIView.animate(withDuration: animated ? duration : 0.0, delay: 0.0, options: [.beginFromCurrentState, .curveEaseOut], animations: {
             if self.contentPreview == nil || reduceMotion {
                 self.backdrop.alpha = 0.0
             }
@@ -203,9 +205,6 @@ public final class NextgramChatSidebar: UIView {
                 self.panel.alpha = 0.0
             } else {
                 self.setClosedPosition()
-                self.contentPreview?.transform = CGAffineTransform(scaleX: 0.96, y: 0.96)
-                self.contentPreview?.layer.cornerRadius = 0.0
-                self.contentShade.alpha = 0.0
             }
         }, completion: { _ in
             self.removeFromSuperview()
@@ -219,23 +218,35 @@ public final class NextgramChatSidebar: UIView {
         return true
     }
 
+    public override func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
+        guard gestureRecognizer === self.panGesture else { return super.gestureRecognizerShouldBegin(gestureRecognizer) }
+        guard self.contentPreview != nil, !self.closing else { return false }
+        let velocity = self.panGesture.velocity(in: self)
+        return abs(velocity.x) > abs(velocity.y) && velocity.x * self.drawerOffset < 0.0
+    }
+
     @objc private func handlePan(_ gesture: UIPanGestureRecognizer) {
-        guard self.style == .drawer, self.contentPreview != nil, !self.closing else { return }
-        let offset = max(1.0, abs(self.drawerOffset))
+        guard self.style == .drawer, self.contentPreview != nil, !UIAccessibility.isReduceMotionEnabled, !self.closing else { return }
+        let drawerOffset = self.drawerOffset
+        let offset = max(1.0, abs(drawerOffset))
         let direction = self.effectiveUserInterfaceLayoutDirection == .rightToLeft ? 1.0 : -1.0
         let translation = gesture.translation(in: self).x * direction
         let velocity = gesture.velocity(in: self).x * direction
         switch gesture.state {
         case .began:
-            self.layer.removeAllAnimations()
+            let displayedOffset = self.transitionView.layer.presentation()?.affineTransform().tx ?? self.transitionView.transform.tx
+            self.panStartProgress = min(1.0, max(0.0, displayedOffset * direction / offset))
             self.transitionView.layer.removeAllAnimations()
-            self.panStartProgress = self.currentDismissProgress
+            self.panelContent.layer.removeAllAnimations()
+            self.contentPreview?.layer.removeAllAnimations()
+            self.contentShade.layer.removeAllAnimations()
+            self.applyDismissProgress(self.panStartProgress)
         case .changed:
             let progress = min(1.0, max(0.0, self.panStartProgress + translation / offset))
             self.applyDismissProgress(progress)
         case .ended, .cancelled, .failed:
             let progress = self.currentDismissProgress
-            let shouldClose = progress > 0.28 || velocity > 520.0
+            let shouldClose = gesture.state == .ended && (progress > 0.28 || velocity > 520.0)
             if shouldClose {
                 self.close()
             } else {
@@ -255,10 +266,11 @@ public final class NextgramChatSidebar: UIView {
         let progress = min(1.0, max(0.0, progress))
         let offset = self.drawerOffset
         self.transitionView.transform = CGAffineTransform(translationX: -offset * progress, y: 0.0)
-        self.panelContent.transform = CGAffineTransform(translationX: offset * 0.80 * progress, y: 0.0)
-            .scaledBy(x: 1.0 - 0.06 * progress, y: 1.0 - 0.06 * progress)
-        self.contentPreview?.transform = CGAffineTransform(scaleX: 1.0 - 0.04 * progress, y: 1.0 - 0.04 * progress)
-        self.contentPreview?.layer.cornerRadius = 48.0 * progress
+        let direction: CGFloat = offset < 0.0 ? -1.0 : 1.0
+        self.panelContent.transform = CGAffineTransform(translationX: (offset - direction * 16.0) * progress, y: 0.0)
+            .scaledBy(x: 1.0 - 0.04 * progress, y: 1.0 - 0.04 * progress)
+        self.panelContent.alpha = min(1.0, (1.0 - progress) * 1.4)
+        self.contentPreview?.layer.cornerRadius = 44.0 * (1.0 - progress)
         self.contentShade.alpha = 1.0 - progress
     }
 
@@ -271,14 +283,14 @@ public final class NextgramChatSidebar: UIView {
         }
     }
 
-    private func prepareContentPreview(in view: UIView) {
+    private func prepareContentPreview(in view: UIView, sourceView: UIView?) {
         guard self.style == .drawer, let snapshot = view.snapshotView(afterScreenUpdates: false) else { return }
         self.backgroundColor = self.panel.backgroundColor
         self.backdrop.backgroundColor = .clear
         let preview = UIButton(type: .custom)
         preview.frame = self.bounds
         preview.accessibilityLabel = self.backdrop.accessibilityLabel
-        preview.addAction(UIAction { [weak self] _ in self?.close() }, for: .touchUpInside)
+        preview.addTarget(self, action: #selector(self.dismissFromPreview(_:event:)), for: .touchUpInside)
         snapshot.isUserInteractionEnabled = false
         preview.clipsToBounds = true
         preview.layer.cornerCurve = .continuous
@@ -294,6 +306,18 @@ public final class NextgramChatSidebar: UIView {
         self.contentShade.backgroundColor = UIColor.black.withAlphaComponent(0.24)
         self.contentShade.alpha = 0.0
         preview.addSubview(self.contentShade)
+        if let sourceView, sourceView.isDescendant(of: view) {
+            let frame = sourceView.convert(sourceView.bounds, to: view).offsetBy(dx: -view.bounds.minX, dy: -view.bounds.minY)
+            if !frame.isEmpty {
+                let flash = CALayer()
+                flash.frame = frame
+                flash.cornerRadius = min(frame.width, frame.height) * 0.5
+                flash.backgroundColor = UIColor.white.cgColor
+                flash.opacity = 0.0
+                preview.layer.addSublayer(flash)
+                self.buttonFlash = flash
+            }
+        }
         self.backdrop.isHidden = true
         preview.translatesAutoresizingMaskIntoConstraints = false
         self.transitionView.addSubview(preview)
@@ -306,15 +330,30 @@ public final class NextgramChatSidebar: UIView {
         self.contentPreview = preview
     }
 
+    private func flashSidebarButton() {
+        guard let buttonFlash else { return }
+        let animation = CAKeyframeAnimation(keyPath: "opacity")
+        animation.values = [0.0, 0.18, 0.0]
+        animation.keyTimes = [0.0, 0.30, 1.0]
+        animation.timingFunctions = [CAMediaTimingFunction(name: .easeOut), CAMediaTimingFunction(name: .easeInEaseOut)]
+        animation.duration = 0.20
+        buttonFlash.add(animation, forKey: "sidebarButtonFlash")
+    }
+
+    @objc private func dismissFromPreview(_ preview: UIButton, event: UIEvent?) {
+        if let touch = event?.allTouches?.first, self.buttonFlash?.frame.contains(touch.location(in: preview)) == true {
+            self.flashSidebarButton()
+        }
+        self.close()
+    }
+
     private var drawerOffset: CGFloat {
         self.panel.bounds.width * (self.effectiveUserInterfaceLayoutDirection == .rightToLeft ? -1.0 : 1.0)
     }
 
     private func setClosedPosition() {
         if self.contentPreview != nil {
-            self.transitionView.transform = CGAffineTransform(translationX: -self.drawerOffset, y: 0.0)
-            self.contentPreview?.transform = CGAffineTransform(scaleX: 0.96, y: 0.96)
-            self.panelContent.transform = CGAffineTransform(translationX: self.drawerOffset * 0.80, y: 0.0).scaledBy(x: 0.94, y: 0.94)
+            self.applyDismissProgress(1.0)
         } else {
             let rtl = self.effectiveUserInterfaceLayoutDirection == .rightToLeft
             let distance = self.panel.bounds.width + max(self.safeAreaInsets.left, self.safeAreaInsets.right) + 12.0

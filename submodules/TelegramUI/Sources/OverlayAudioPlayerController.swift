@@ -229,8 +229,13 @@ final class OverlayAudioPlayerControllerImpl: ViewController, OverlayAudioPlayer
                         self.controllerNode.addToSavedMusic(file: reference)
                     }
                 ) as! AttachmentFileControllerImpl
-                controller.navigationPresentation = .modal
-                navigationController.pushViewController(controller)
+                // MARK: NEXTGRAM — Keep the picker above players presented as a window overlay.
+                if self.navigationController == nil {
+                    self.present(controller, in: .window(.root))
+                } else {
+                    controller.navigationPresentation = .modal
+                    navigationController.pushViewController(controller)
+                }
                 dismissImpl = { [weak controller] in
                     controller?.dismiss()
                 }

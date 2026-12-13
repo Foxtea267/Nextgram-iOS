@@ -10,8 +10,7 @@ swift_library(
         "-warnings-as-errors",
     ],
     deps = [
-        # MARK: NEXTGRAM — Nextgram defaults for phone sharing and device contact sync.
-        "//Nagram/Settings:NagramSettings",
+        "//Nagram/Settings:NagramSettings",  # MARK: NAGRAM
         "//submodules/SSignalKit/SwiftSignalKit",
         "//submodules/AsyncDisplayKit",
         "//submodules/Display",

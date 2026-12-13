@@ -533,6 +533,9 @@ extension ChatControllerImpl {
                             if !inputText.string.isEmpty {
                                 mediaPickerContext?.setCaption(inputText)
                             }
+                            if isEditingMessage, let self, self.currentEditMessageMediaCaptionIsAbove() {
+                                mediaPickerContext?.setCaptionIsAboveMedia(true)
+                            }
                             completion(controller, mediaPickerContext)
                         }, updateMediaPickerContext: { [weak attachmentController] mediaPickerContext in
                             attachmentController?.mediaPickerContext = mediaPickerContext
@@ -541,6 +544,9 @@ extension ChatControllerImpl {
                                 self?.clearInputText()
                             }
                             if isEditingMessage {
+                                if let parameters {
+                                    self?.updateEditMessageMediaCaptionIsAbove(parameters.textIsAboveMedia)
+                                }
                                 self?.editMessageMediaWithLegacySignals(signals)
                                 completion()
                             } else {
@@ -1052,7 +1058,7 @@ extension ChatControllerImpl {
                                 payload = botPayload
                                 fromAttachMenu = false
                             }
-                            let params = WebAppParameters(source: fromAttachMenu ? .attachMenu : .generic, peerId: peer.id, botId: bot.peer.id, botName: bot.shortName, botVerified: bot.peer.isVerified, botAddress: bot.peer.addressName ?? "", appName: "", url: nil, queryId: nil, payload: payload, buttonText: nil, keepAliveSignal: nil, forceHasSettings: false, fullSize: false, isFullscreen: false)
+                            let params = WebAppParameters(source: fromAttachMenu ? .attachMenu : .generic, peerId: peer.id, sensitiveMediaPeerId: strongSelf.chatLocation.peerId, botId: bot.peer.id, botName: bot.shortName, botVerified: bot.peer.isVerified, botAddress: bot.peer.addressName ?? "", appName: "", url: nil, queryId: nil, payload: payload, buttonText: nil, keepAliveSignal: nil, forceHasSettings: false, fullSize: false, isFullscreen: false) // MARK: NAGRAM
                             let replyMessageSubject = strongSelf.presentationInterfaceState.interfaceState.replyMessageSubject
                             let controller = WebAppController(context: strongSelf.context, updatedPresentationData: strongSelf.updatedPresentationData, params: params, replyToMessageId: replyMessageSubject?.messageId, threadId: strongSelf.chatLocation.threadId)
                             controller.openUrl = { [weak self] url, concealed, forceUpdate, commit in
@@ -1113,10 +1119,11 @@ extension ChatControllerImpl {
                         })
                         return true
                     case .richText:
+                        let isSecretChat = strongSelf.chatLocation.peerId?.namespace == Namespaces.Peer.SecretChat
                         let buildRichTextContent: (ChatControllerImpl, RichTextAttachmentScreen.Document, [String: EngineMedia], [Int64: TelegramMediaFile], Bool) -> (text: String, attributes: [EngineMessage.Attribute])? = { strongSelf, document, media, emojiFiles, sendWithoutFormatting in
                             let text: String
                             let attributes: [EngineMessage.Attribute]
-                            if sendWithoutFormatting {
+                            if sendWithoutFormatting || isSecretChat {
                                 let peerSpecificEmojiPack = (strongSelf.contentData?.state.peerView?.cachedData as? CachedChannelData)?.emojiPack
                                 let content = chatInputContent(fromDocument: document, media: media, emojiFiles: emojiFiles)
                                 let inputText = trimChatInputText(entityPreservingFallbackAttributedString(from: content, preserveCustomEmoji: { _, file in
@@ -1183,13 +1190,12 @@ extension ChatControllerImpl {
                                     return
                                 }
 
+                                guard let (text, attributes) = buildRichTextContent(strongSelf, document, media, emojiFiles, sendWithoutFormatting) else {
+                                    return
+                                }
                                 richTextDraft = nil
                                 if let richTextDraftKey {
                                     let _ = strongSelf.context.engine.itemCache.remove(collectionId: Namespaces.CachedItemCollection.richTextComposerDrafts, id: richTextDraftKey).start()
-                                }
-
-                                guard let (text, attributes) = buildRichTextContent(strongSelf, document, media, emojiFiles, sendWithoutFormatting) else {
-                                    return
                                 }
                                 let replyMessageSubject = strongSelf.presentationInterfaceState.interfaceState.replyMessageSubject
                                 let message: EnqueueMessage = .message(text: text, attributes: attributes, inlineStickers: [:], mediaReference: nil, threadId: strongSelf.chatLocation.threadId, replyToMessageId: replyMessageSubject?.subjectModel, replyToStoryId: nil, localGroupingKey: nil, correlationId: nil, bubbleUpEmojiOrStickersets: [])
@@ -1205,7 +1211,7 @@ extension ChatControllerImpl {
                                     let _ = self.context.engine.itemCache.put(collectionId: Namespaces.CachedItemCollection.richTextComposerDrafts, id: richTextDraftKey, item: draft).start()
                                 }
                             },
-                            sendContextActions: (strongSelf.presentationInterfaceState.interfaceState.editMessage == nil ? strongSelf.chatLocation.peerId.flatMap { peerId in
+                            sendContextActions: (!isSecretChat && strongSelf.presentationInterfaceState.interfaceState.editMessage == nil ? strongSelf.chatLocation.peerId.flatMap { peerId in
                                 return RichTextAttachmentScreenSendContextActions(
                                     peerId: peerId,
                                     send: { [weak self] document, media, emojiFiles, sendWithoutFormatting, mode, _ in
@@ -1261,7 +1267,7 @@ extension ChatControllerImpl {
                                 )
                             } : nil),
                             preuploadPeerId: strongSelf.chatLocation.peerId,
-                            presentAttachmentMenu: { [weak self] request, completion in
+                            presentAttachmentMenu: isSecretChat ? nil : { [weak self] request, completion in
                                 guard let self else {
                                     return
                                 }
@@ -1274,7 +1280,8 @@ extension ChatControllerImpl {
                                 self.presentFormulaEditor(initialValue: initialValue, completion: completion)
                             },
                             pastedMarkdownParser: { context, text in
-                                return chatInputContentFromPastedMarkdown(context: context, plainText: text, keepsBlankLines: false)
+                                // This editor sends a quote as a rich message (`buildRichTextContent`).
+                                return chatInputContentFromPastedMarkdown(context: context, plainText: text, entityExpressibleOptions: [.quotesRequireRichContent])
                             }
                         )
                         completion(controller, controller.mediaPickerContext)
@@ -1390,37 +1397,68 @@ extension ChatControllerImpl {
             mode = .default
         }
         let initialCaption = self.presentationInterfaceState.interfaceState.effectiveInputState.inputText
+        // The editor's caption position starts at the edit's current one (a choice made earlier in this edit, else the
+        // message's own), and what is picked in the editor becomes the edit's.
+        let initialIsCaptionAbove = self.currentEditMessageMediaCaptionIsAbove()
         if self.context.routesToChatMediaEditorV2(mode == .default ? .animatedFileEditor : .messageMediaEditor), let initialTool = chatMediaEditorInitialTool(mode) {
-            presentChatMediaEditor(context: self.context, media: mediaReference, initialTool: initialTool, initialCaption: initialCaption, recipientName: chatMediaEditorRecipientName(context: self.context, peer: EnginePeer(peer), threadTitle: self.contentData?.state.threadInfo?.title), getCaptionPanelView: { [weak self] in
+            presentChatMediaEditor(context: self.context, media: mediaReference, initialTool: initialTool, initialCaption: initialCaption, initialIsCaptionAbove: initialIsCaptionAbove, recipientName: chatMediaEditorRecipientName(context: self.context, peer: EnginePeer(peer), threadTitle: self.contentData?.state.threadInfo?.title), getCaptionPanelView: { [weak self] in
                 return self?.getCaptionPanelView(isFile: false, hasTimer: false)
             }, hasSilentPosting: false, hasSchedule: false, reminder: false, presentSchedulePicker: { _ in
-            }, isAnimation: chatMediaEditorIsAnimation(mode: mode, mediaIsAnimated: (mediaReference.media as? TelegramMediaFile)?.isAnimated ?? false), originalMediaReference: nil, sendMessages: { [weak self] messages, _, _, _ in
+            }, isAnimation: chatMediaEditorIsAnimation(mode: mode, mediaIsAnimated: (mediaReference.media as? TelegramMediaFile)?.isAnimated ?? false), originalMediaReference: nil, sendMessages: { [weak self] messages, _, _, isCaptionAbove in
                 guard let self else {
                     return
                 }
                 if !initialCaption.string.isEmpty {
                     self.clearInputText()
                 }
+                self.updateEditMessageMediaCaptionIsAbove(isCaptionAbove)
                 self.editMessageMediaWithPreparedMessages(messages)
             }, present: { [weak self] c, a in
                 self?.present(c, in: .window(.root), with: a)
             })
             return
         }
-        legacyMediaEditor(context: self.context, peer: EnginePeer(peer), threadTitle: self.contentData?.state.threadInfo?.title, media: mediaReference, mode: mode, initialCaption: initialCaption, snapshots: [], transitionCompletion: nil, getCaptionPanelView: { [weak self] in
+        legacyMediaEditor(context: self.context, peer: EnginePeer(peer), threadTitle: self.contentData?.state.threadInfo?.title, media: mediaReference, mode: mode, initialCaption: initialCaption, initialIsCaptionAbove: initialIsCaptionAbove, snapshots: [], transitionCompletion: nil, getCaptionPanelView: { [weak self] in
             return self?.getCaptionPanelView(isFile: false, hasTimer: false)
         }, photoToolbarView: { [context = self.context] backButton, doneButton, solidBackground, hasSendStarsButton in
             return makeMediaPickerPhotoToolbarView(context: context, backButton: backButton, doneButton: doneButton, solidBackground: solidBackground, hasSendStarsButton: hasSendStarsButton)
-        }, sendMessagesWithSignals: { [weak self] signals, _, _, _ in
+        }, sendMessagesWithSignals: { [weak self] signals, _, _, isCaptionAbove in
             guard let self, let signals else {
                 return
             }
             if !initialCaption.string.isEmpty {
                 self.clearInputText()
             }
+            self.updateEditMessageMediaCaptionIsAbove(isCaptionAbove)
             self.editMessageMediaWithLegacySignals(signals)
         }, present: { [weak self] c, a in
             self?.present(c, in: .window(.root), with: a)
+        })
+    }
+
+    /// The caption position of the message being edited: one picked during this edit, else the message's own.
+    func currentEditMessageMediaCaptionIsAbove() -> Bool {
+        guard let editMessage = self.presentationInterfaceState.interfaceState.editMessage else {
+            return false
+        }
+        if let value = editMessage.mediaCaptionIsAbove {
+            return value
+        }
+        guard let message = self.chatDisplayNode.historyNode.messageInCurrentHistoryView(editMessage.messageId) else {
+            return false
+        }
+        return message.attributes.contains(where: { $0 is InvertMediaMessageAttribute })
+    }
+
+    func updateEditMessageMediaCaptionIsAbove(_ value: Bool) {
+        self.updateChatPresentationInterfaceState(animated: false, interactive: false, { state in
+            return state.updatedInterfaceState { interfaceState in
+                guard var editMessage = interfaceState.editMessage else {
+                    return interfaceState
+                }
+                editMessage.mediaCaptionIsAbove = value
+                return interfaceState.withUpdatedEditMessage(editMessage)
+            }
         })
     }
 
@@ -1570,30 +1608,6 @@ extension ChatControllerImpl {
                             }
                         }
                     }))
-    }
-
-    func presentFileMediaPickerOptions(editingMessage: Bool) {
-        let actionSheet = ActionSheetController(presentationData: self.presentationData)
-        actionSheet.setItemGroups([ActionSheetItemGroup(items: [
-            ActionSheetButtonItem(title: self.presentationData.strings.Conversation_FilePhotoOrVideo, action: { [weak self, weak actionSheet] in
-                actionSheet?.dismissAnimated()
-                if let strongSelf = self {
-                    strongSelf.presentFileGallery(editingMessage: editingMessage)
-                }
-            }),
-            ActionSheetButtonItem(title: self.presentationData.strings.Conversation_FileICloudDrive, action: { [weak self, weak actionSheet] in
-                actionSheet?.dismissAnimated()
-                if let strongSelf = self {
-                    strongSelf.presentICloudFileGallery(editingMessage: editingMessage)
-                }
-            })
-        ]), ActionSheetItemGroup(items: [
-            ActionSheetButtonItem(title: self.presentationData.strings.Common_Cancel, color: .accent, font: .bold, action: { [weak actionSheet] in
-                actionSheet?.dismissAnimated()
-            })
-        ])])
-        self.chatDisplayNode.dismissInput()
-        self.present(actionSheet, in: .window(.root))
     }
 
     func presentMediaPicker(subject: MediaPickerScreenImpl.Subject = .assets(nil, .default), saveEditedPhotos: Bool, bannedSendPhotos: (Int32, Bool)?, bannedSendVideos: (Int32, Bool)?, enableMultiselection: Bool, isEditingMessage: Bool = false, mainButton: (state: AttachmentMainButtonState, action: () -> Void)? = nil, present: @escaping (MediaPickerScreenImpl, AttachmentMediaPickerContext?) -> Void, updateMediaPickerContext: @escaping (AttachmentMediaPickerContext?) -> Void, completion: @escaping (Bool, [Any], Bool, Int32?, ChatSendMessageActionSheetController.SendParameters?, @escaping (String) -> UIView?, @escaping () -> Void) -> Void, preparedCompletion: ((Bool, Signal<[LegacyAssetPickerEnqueueMessage], Void>, Int32, Bool, Int32?, ChatSendMessageActionSheetController.SendParameters?, @escaping (String) -> UIView?, @escaping () -> Void) -> Void)? = nil) {
@@ -2295,6 +2309,9 @@ extension ChatControllerImpl {
             self.clearInputText()
         }
         if isEditingMessage {
+            if let parameters {
+                self.updateEditMessageMediaCaptionIsAbove(parameters.textIsAboveMedia)
+            }
             self.editMessageMediaWithPreparedMessages(messages)
             completion()
         } else {

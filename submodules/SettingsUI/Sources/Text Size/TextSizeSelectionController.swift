@@ -15,6 +15,7 @@ import WallpaperBackgroundNode
 import WallpaperGalleryScreen
 import AnimationCache
 import MultiAnimationRenderer
+import NagramSettingsSignal // MARK: NAGRAM
 
 public enum TextSizeSelectionEntryTag: ItemListItemTag, Equatable {
     case useSystem
@@ -71,6 +72,7 @@ private final class TextSizeSelectionControllerNode: ASDisplayNode, ASScrollView
     private let toolbarNode: TextSelectionToolbarNode
     
     private var validLayout: (ContainerViewLayout, CGFloat)?
+    private var rowLayoutDisposable: Disposable? // MARK: NAGRAM
     
     init(context: AccountContext, presentationThemeSettings: PresentationThemeSettings, focusOnItemTag: TextSizeSelectionEntryTag?, dismiss: @escaping () -> Void, apply: @escaping (Bool, PresentationFontSize, PresentationFontSize, Bool) -> Void) {
         self.context = context
@@ -195,12 +197,24 @@ private final class TextSizeSelectionControllerNode: ASDisplayNode, ASScrollView
             strongSelf.updatePresentationThemeSettings(strongSelf.presentationThemeSettings)
         }
           
+        // MARK: NAGRAM — Remeasure the preview rows when their size or message layout changes.
+        self.rowLayoutDisposable = (nagramChatListRowLayoutSignal()
+        |> deliverOnMainQueue).startStrict(next: { [weak self] _ in
+            if let self, let (layout, topInset) = self.validLayout {
+                self.updateChatsLayout(layout: layout, topInset: topInset, transition: .immediate)
+            }
+        })
+
         let _ = (chatServiceBackgroundColor(wallpaper: self.presentationData.chatWallpaper, mediaBox: context.account.postbox.mediaBox)
         |> deliverOnMainQueue).start(next: { [weak self] serviceColor in
             self?.pageControlBackgroundNode.backgroundColor = serviceColor
         })
     }
     
+    deinit {
+        self.rowLayoutDisposable?.dispose() // MARK: NAGRAM
+    }
+
     override func didLoad() {
         super.didLoad()
         
@@ -934,7 +948,7 @@ private final class TextSelectionToolbarNode: ASDisplayNode {
         })
         let fontSizeItem = ThemeSettingsFontSizeItem(theme: self.presentationData.theme, fontSize: self.customMode == .chat ? self.presentationThemeSettings.fontSize : self.presentationThemeSettings.listsFontSize, enabled: !self.presentationThemeSettings.useSystemFont, disableLeadingInset: true, disableDecorations: true, force: true, sectionId: 0, updated: { [weak self] value in
             self?.updateCustomFontSize?(value)
-        }, accessibilityLabel: self.presentationData.strings.Appearance_TextSize_Title)
+        }, accessibilityLabel: self.presentationData.strings.Appearance_TextSize_Title, accessibilitySizeUnits: self.presentationData.strings.ChatSettings_TextSizeUnits)
         
         switchItem.updateNode(async: { f in
             f()

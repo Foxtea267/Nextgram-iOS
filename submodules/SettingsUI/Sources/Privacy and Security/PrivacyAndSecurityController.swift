@@ -1628,14 +1628,11 @@ public func privacyAndSecurityController(
             // MARK: NAGRAM — "Safari (In-App)".
             defaultWebBrowser = ngI18n("Nagram.WebBrowser.InAppSafari", presentationData.strings.baseLanguageCode)
         } else if accountWebBrowserSettings.openExternalBrowser {
-            var defaultExternalBrowser = localWebBrowserSettings.defaultWebBrowser
-            if defaultExternalBrowser == nil || defaultExternalBrowser == "inApp" || defaultExternalBrowser == "inAppSafari" {
-                defaultExternalBrowser = "safari"
-            }
-            if let option = options.first(where: { $0.identifier == defaultExternalBrowser }) {
+            // MARK: NEXTGRAM
+            if let option = options.first(where: { $0.identifier == localWebBrowserSettings.defaultWebBrowser }) {
                 defaultWebBrowser = option.title
             } else {
-                defaultWebBrowser = "Safari"
+                defaultWebBrowser = ngI18n("Nagram.WebBrowser.SystemDefault", presentationData.strings.baseLanguageCode)
             }
         } else {
             defaultWebBrowser = presentationData.strings.WebBrowser_Telegram

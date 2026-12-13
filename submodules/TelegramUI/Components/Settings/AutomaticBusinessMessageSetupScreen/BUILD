@@ -10,6 +10,8 @@ swift_library(
         "-warnings-as-errors",
     ],
     deps = [
+        "//Nagram/SettingsSignal:NagramSettingsSignal", # MARK: NAGRAM
+        "//submodules/TelegramUI/Components/AlertComponent",
         "//submodules/TelegramUI/Components/SideColumnLayout",
         "//submodules/AsyncDisplayKit",
         "//submodules/Display",
@@ -51,7 +53,6 @@ swift_library(
         "//submodules/TextFormat",
         "//submodules/TelegramUI/Components/TextNodeWithEntities",
         "//submodules/UndoUI",
-        "//submodules/ShareController",
         "//submodules/ContextUI",
         "//submodules/TelegramUI/Components/GlassBarButtonComponent",
     ],

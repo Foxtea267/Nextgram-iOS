@@ -33,6 +33,11 @@ public enum NextgramGroupMemberFilter {
         return self.parse(values)
     }
 
+    public static func hasHiddenMembers(accountId: Int64) -> Bool {
+        let prefix = "nextgram.hiddenGroupMembers.\(accountId)."
+        return self.defaults.dictionaryRepresentation().keys.contains { $0.hasPrefix(prefix) }
+    }
+
     public static func setHidden(_ hidden: Bool, memberId: Int64, accountId: Int64, chatId: Int64) {
         var members = self.hiddenMembers(accountId: accountId, chatId: chatId)
         if hidden {

@@ -94,7 +94,6 @@ public struct NextgramSettingsBackup {
         "nagram.stayAtLatestMessageAfterRefresh": (.chat, .boolean),
         "nagram.chatListSwipeAction": (.chat, .string),
         "nagram.hideChatListSeparators": (.chat, .boolean),
-        "nagram.hideChatListSwipeDelete": (.chat, .boolean),
         "nagram.openArchiveOnPull": (.chat, .boolean),
         "nagram.showArchiveInFolders": (.chat, .boolean),
         "nagram.hideSavedAndArchivedMessagesInList": (.chat, .boolean),
@@ -110,6 +109,7 @@ public struct NextgramSettingsBackup {
         "nagram.chatListFolderTabDisplayMode": (.chat, .string),
         "nagram.chatListMessagePreviewStyle": (.chat, .string),
         "nagram.chatListCompact": (.chat, .boolean),
+        "nagram.chatListRowSize": (.chat, .string),
         "nagram.chatListQuickFiltersEnabled": (.chat, .boolean),
         "nagram.chatListQuickFilterReadMode": (.chat, .string),
         "nagram.chatListQuickFilterPeerTypes": (.chat, .integer),
@@ -170,8 +170,7 @@ public struct NextgramSettingsBackup {
         "nagram.disableStoryReadReceipts": (.privacy, .boolean),
         "nagram.disableTypingStatus": (.privacy, .boolean),
         "nagram.disableOnlineStatus": (.privacy, .boolean),
-        "nagram.disableContactPhoneSharingByDefault": (.privacy, .boolean),
-        "nagram.disableContactSyncToPhoneByDefault": (.privacy, .boolean),
+        "nagram.privateNewContactDefaults": (.privacy, .boolean),
         "nagram.skipSensitiveContentWarning": (.privacy, .boolean),
         "nagram.ignoreContentRestrictions": (.privacy, .boolean),
         "nagram.hideStories": (.privacy, .boolean),
@@ -255,6 +254,7 @@ public struct NextgramSettingsBackup {
         "nagram.chatHeaderDarkShadeOpacity": (.appearance, .integer),
         "nagram.globalHeaderBlurEnabled": (.appearance, .boolean),
         "nagram.globalHeaderShadeEnabled": (.appearance, .boolean),
+        "nextgram.modernProfileMusicCard": (.appearance, .boolean),
         "nagram.showProfileId": (.appearance, .boolean),
         "nagram.profileOpensMutualGroups": (.appearance, .boolean),
         "nagram.hideTabBarPermissionWarnings": (.appearance, .boolean),
@@ -401,7 +401,7 @@ public struct NextgramSettingsBackup {
             if self.document.preferences["nagram.chatListMessagePreviewStyle"] != nil {
                 sync.removeObject(forKey: "nagram.chatListLines")
             }
-            if settings.chatListCompact {
+            if !settings.chatListRowSize.allowsThreeLinePreview {
                 settings.chatListMessagePreviewStyle = NagramChatListMessagePreviewStyle.two.rawValue
             }
             if settings.chatListUnreadFirst && settings.chatListOldestFirst {

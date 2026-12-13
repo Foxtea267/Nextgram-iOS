@@ -86,6 +86,7 @@ swift_library(
         "//submodules/UndoUI:UndoUI",
         # MARK: NAGRAM — Nagram 设置项加入设置搜索
         "//Nagram/SettingsUI:NagramSettingsUI",
+        "//Nagram/SettingsSignal:NagramSettingsSignal", # MARK: NAGRAM
         "//Nagram/Strings:NagramStrings",
         "//Nagram/InAppSafari:NagramInAppSafari", # MARK: NAGRAM
         "//submodules/DeleteChatPeerActionSheetItem:DeleteChatPeerActionSheetItem",
@@ -98,6 +99,9 @@ swift_library(
         "//submodules/WebPBinding:WebPBinding",
         "//submodules/Components/ReactionImageComponent:ReactionImageComponent",
         "//submodules/TranslateUI:TranslateUI",
+        "//submodules/TelegramUI/Components/Chat/ChatInputDictation",
+        "//submodules/TelegramUI/Components/Chat/ChatInputDictationEngine",
+        "//submodules/TelegramUI/Components/Settings/SpeechToTextSettingsScreen",
         "//submodules/QrCodeUI:QrCodeUI",
         "//submodules/AnimatedStickerNode:AnimatedStickerNode",
         "//submodules/TelegramAnimatedStickerNode:TelegramAnimatedStickerNode",
@@ -167,6 +171,7 @@ swift_library(
     deps = [
         ":SettingsUI",
         "//submodules/TelegramCore:TelegramCore",
+        "//submodules/TelegramUIPreferences:TelegramUIPreferences",
     ],
 )
 

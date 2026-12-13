@@ -47,6 +47,17 @@ public struct NextgramLyrics: Codable, Equatable {
         return timing + (hasTranslation ? 2 : 0)
     }
 
+    public var translatedLineCount: Int {
+        return self.lines.reduce(0) { count, line in
+            count + (line.translation?.isEmpty == false ? 1 : 0)
+        }
+    }
+
+    public func compareLookupQuality(to other: NextgramLyrics) -> Int {
+        let timingAndTranslation = self.lookupQuality - other.lookupQuality
+        return timingAndTranslation == 0 ? self.translatedLineCount - other.translatedLineCount : timingAndTranslation
+    }
+
     private static let timestamp = try! NSRegularExpression(pattern: #"\[([0-9]{1,4}):([0-5]?[0-9])(?:[.:]([0-9]{1,3}))?\]"#)
     private static let wordTimestamp = try! NSRegularExpression(pattern: #"<[0-9]{1,4}:[0-5]?[0-9](?:[.:][0-9]{1,3})?>"#)
     private static let metadata = try! NSRegularExpression(pattern: #"^\[[A-Za-z][A-Za-z0-9_-]*:.*\]$"#)
