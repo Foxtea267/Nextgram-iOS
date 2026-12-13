@@ -265,6 +265,15 @@ open class NavigationController: UINavigationController, ContainableController, 
         return self._viewControllers.last
     }
     
+    /// The root controllers are laid out side by side: `.master` ones in the master column, the others in the details
+    /// column beside it (a regular-width layout in `.automaticMasterDetail` mode).
+    public var isMasterDetailSplit: Bool {
+        if let rootContainer = self.rootContainer, case .split = rootContainer {
+            return true
+        }
+        return false
+    }
+    
     var topOverlayController: ViewController? {
         if let overlayContainer = self.overlayContainers.last {
             return overlayContainer.controller
@@ -378,7 +387,8 @@ open class NavigationController: UINavigationController, ContainableController, 
         // With the status bar in a corner (iPhone Duo), a scroll-to-top view across the top would sit on
         // the navigation bar and swallow taps on its buttons; the 1pt global view above the screen stays
         // the scroll-to-top target instead.
-        guard let window = self.view.window, let rootContainer = self.rootContainer, !layout.statusBarIsInCorner else {
+        // MARK: NAGRAM — disable window-level ScrollToTopView while inCallStatusBar is visible so taps on the call banner are not swallowed.
+        guard let window = self.view.window, let rootContainer = self.rootContainer, !layout.statusBarIsInCorner, self.inCallStatusBar == nil else {
             (self.globalScrollToTopNode?.view as? ScrollToTopView)?.scrollsToTop = true
             self.windowScrollToTopProxyViews?.update(window: nil, mode: .disabled, referenceView: nil)
             return
@@ -594,6 +604,12 @@ open class NavigationController: UINavigationController, ContainableController, 
             } else {
                 minHeight = 40.0
             }
+            #if targetEnvironment(macCatalyst)
+            if layout.safeInsets.top > 0.0 {
+                // The call label occupies the bottom of the banner, below the native titlebar.
+                minHeight = max(minHeight, 24.0) + max(layout.safeInsets.top, layout.statusBarHeight ?? 0.0)
+            }
+            #endif
             var inCallStatusBarFrame = CGRect(origin: CGPoint(), size: CGSize(width: layout.size.width, height: max(layout.statusBarHeight ?? 0.0, max(minHeight, layout.safeInsets.top))))
             if !isLandscape {
                 if layout.deviceMetrics.hasTopNotch {
@@ -609,7 +625,7 @@ open class NavigationController: UINavigationController, ContainableController, 
             }
             inCallStatusBar.callStatusBarNode?.update(size: inCallStatusBarFrame.size)
             inCallStatusBar.callStatusBarNode?.frame = inCallStatusBarFrame
-            layout.statusBarHeight = inCallStatusBarFrame.height
+            layout = layout.belowInCallStatusBar(height: inCallStatusBarFrame.height)
             inCallStatusBar.frame = inCallStatusBarFrame
             
             if let forceInCallStatusBar = self.updateInCallStatusBarState {
@@ -778,13 +794,14 @@ open class NavigationController: UINavigationController, ContainableController, 
                 let controllerStatusBarStyle = overlayContainer.controller.statusBar.statusBarStyle
                 switch controllerStatusBarStyle {
                 case .Black, .White, .Hide:
+                    // MARK: NAGRAM
                     if topVisibleOverlayContainerWithStatusBar == nil {
                         topVisibleOverlayContainerWithStatusBar = overlayContainer
-                    }
-                    if case .Hide = controllerStatusBarStyle {
-                        statusBarHidden = true
-                    } else {
-                        statusBarHidden = overlayContainer.controller.statusBar.alpha.isZero
+                        if case .Hide = controllerStatusBarStyle {
+                            statusBarHidden = true
+                        } else {
+                            statusBarHidden = overlayContainer.controller.statusBar.alpha.isZero
+                        }
                     }
                 case .Ignore:
                     break
@@ -831,13 +848,14 @@ open class NavigationController: UINavigationController, ContainableController, 
                 let controllerStatusBarStyle = overlayContainer.controller.statusBar.statusBarStyle
                 switch controllerStatusBarStyle {
                 case .Black, .White, .Hide:
+                    // MARK: NAGRAM
                     if topVisibleOverlayContainerWithStatusBar == nil {
                         topVisibleOverlayContainerWithStatusBar = overlayContainer
-                    }
-                    if case .Hide = controllerStatusBarStyle {
-                        statusBarHidden = true
-                    } else {
-                        statusBarHidden = overlayContainer.controller.statusBar.alpha.isZero
+                        if case .Hide = controllerStatusBarStyle {
+                            statusBarHidden = true
+                        } else {
+                            statusBarHidden = overlayContainer.controller.statusBar.alpha.isZero
+                        }
                     }
                 case .Ignore:
                     break
@@ -952,10 +970,13 @@ open class NavigationController: UINavigationController, ContainableController, 
                             if topVisibleModalContainerWithStatusBar == nil {
                                 topVisibleModalContainerWithStatusBar = modalContainer
                             }
-                            if case .Hide = controllerStatusBarStyle {
-                                statusBarHidden = true
-                            } else {
-                                statusBarHidden = false
+                            // MARK: NAGRAM
+                            if topVisibleOverlayContainerWithStatusBar == nil {
+                                if case .Hide = controllerStatusBarStyle {
+                                    statusBarHidden = true
+                                } else {
+                                    statusBarHidden = false
+                                }
                             }
                         case .Ignore:
                             break
@@ -1325,12 +1346,13 @@ open class NavigationController: UINavigationController, ContainableController, 
             statusBarStyle = .White
         }
         
-        if let topVisibleOverlayContainerWithStatusBar = topVisibleOverlayContainerWithStatusBar {
-            statusBarStyle = topVisibleOverlayContainerWithStatusBar.controller.statusBar.statusBarStyle
-        }
-        
+        // MARK: NAGRAM
         if let topVisibleModalContainerWithStatusBar = topVisibleModalContainerWithStatusBar {
             statusBarStyle = topVisibleModalContainerWithStatusBar.container.statusBarStyle
+        }
+        
+        if let topVisibleOverlayContainerWithStatusBar = topVisibleOverlayContainerWithStatusBar {
+            statusBarStyle = topVisibleOverlayContainerWithStatusBar.controller.statusBar.statusBarStyle
         }
         
         if self.currentStatusBarExternalHidden {
@@ -1702,6 +1724,15 @@ open class NavigationController: UINavigationController, ContainableController, 
         if let rootContainer = self.rootContainer, case let .flat(container) = rootContainer {
             container.endNavigationBarTransitionNow()
         }
+    }
+
+    /// A screen expanding out of another as a card, or closing back into it, is running in the root stack: its views stay
+    /// where they are, so a screen moving away meanwhile would leave them behind.
+    public var isRunningExpansionTransition: Bool {
+        if let rootContainer = self.rootContainer, case let .flat(container) = rootContainer {
+            return container.isRunningExpansionTransition
+        }
+        return false
     }
 
     public func beginVerticalExpansionPop(from controller: ViewController, anchor: CGPoint) -> Bool {

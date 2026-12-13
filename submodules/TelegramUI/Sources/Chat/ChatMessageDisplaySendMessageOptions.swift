@@ -20,6 +20,8 @@ import UndoUI
 import NagramSettings
 import NagramStrings
 import NagramTranslate
+import TelegramUIPreferences
+import ChatTextInputPanelNode
 
 extension ChatSendMessageEffect {
     convenience init(_ effect: ChatSendMessageActionSheetController.SendParameters.Effect) {
@@ -33,11 +35,11 @@ extension ChatSendMessageEffect {
 // shown through the rich preview (`.quotesRequireRichContent`), so a quote-bearing message previews
 // as a rich bubble. Returns nil for plain / quote-free entity-expressible content, empty content, or
 // when a media preview is already shown (media-preview-wins).
-private func makeRichTextSendPreview(context: AccountContext, content: ChatInputContent, mediaPreview: ChatSendMessageContextScreenMediaPreview?) -> ChatSendMessageContextScreenRichTextPreview? {
+private func makeRichTextSendPreview(context: AccountContext, peerId: EnginePeer.Id?, content: ChatInputContent, mediaPreview: ChatSendMessageContextScreenMediaPreview?) -> ChatSendMessageContextScreenRichTextPreview? { // MARK: NAGRAM
     guard mediaPreview == nil, !content.isEmpty, !content.isEntityExpressible(options: [.quotesRequireRichContent]) else {
         return nil
     }
-    return ChatSendMessageRichTextPreview(context: context, instantPage: instantPage(from: content))
+    return ChatSendMessageRichTextPreview(context: context, peerId: peerId, instantPage: instantPage(from: content))
 }
 
 func chatMessageDisplaySendMessageOptions(selfController: ChatControllerImpl, node: ASDisplayNode, gesture: ContextGesture) {
@@ -91,15 +93,23 @@ func chatMessageDisplaySendMessageOptions(selfController: ChatControllerImpl, no
         }
     }
     
+    let alwaysUseAI = selfController.context.engine.data.get(
+        TelegramEngine.EngineData.Item.Peer.AiComposeStyle(id: peerId)
+    )
+    |> map { style -> TextProcessingAlwaysUseSettings? in
+        return style.flatMap(TextProcessingAlwaysUseSettings.init(chatStyle:))
+    }
+    
     let _ = (combineLatest(
         selfController.context.account.viewTracker.peerView(peerId) |> take(1),
         effectItems,
         availableMessageEffects,
         hasPremium,
         editMessages,
-        ChatSendMessageContextScreen.initialData(context: selfController.context, currentMessageEffectId: currentMessageEffect?.id)
+        ChatSendMessageContextScreen.initialData(context: selfController.context, currentMessageEffectId: currentMessageEffect?.id),
+        alwaysUseAI
     )
-    |> deliverOnMainQueue).startStandalone(next: { [weak selfController] peerView, effectItems, availableMessageEffects, hasPremium, editMessages, initialData in
+    |> deliverOnMainQueue).startStandalone(next: { [weak selfController] peerView, effectItems, availableMessageEffects, hasPremium, editMessages, initialData, alwaysUseAI in
         guard let selfController, let peer = peerViewMainPeer(peerView) else {
             return
         }
@@ -194,7 +204,7 @@ func chatMessageDisplaySendMessageOptions(selfController: ChatControllerImpl, no
                 reactionItems: nil,
                 availableMessageEffects: nil,
                 isPremium: hasPremium,
-                richTextPreview: makeRichTextSendPreview(context: selfController.context, content: editMessage.inputState.content, mediaPreview: mediaPreview)
+                richTextPreview: makeRichTextSendPreview(context: selfController.context, peerId: selfController.chatLocation.peerId, content: editMessage.inputState.content, mediaPreview: mediaPreview) // MARK: NAGRAM
             )
             selfController.sendMessageActionsController = controller
             if layout.isNonExclusive {
@@ -279,6 +289,28 @@ func chatMessageDisplaySendMessageOptions(selfController: ChatControllerImpl, no
                 }
             }
 
+            // The chat's "Always use in this chat" AI rewrite, for a text the send button would rewrite: turned off here,
+            // or set up in the AI Editor, the same one the composer's AI button opens.
+            var aiRewrite: SendMessageActionSheetControllerParams.SendMessage.AIRewrite?
+            if mediaPreview == nil, selfController.chatDisplayNode.textInputPanelNode?.isAIEnabled == true, !(textInputView.attributedText?.string ?? "").isEmpty {
+                if case .customChatContents = selfController.presentationInterfaceState.subject {
+                } else {
+                    aiRewrite = SendMessageActionSheetControllerParams.SendMessage.AIRewrite(
+                        isOn: alwaysUseAI?.mode != nil,
+                        open: { [weak selfController] in
+                            // Once the menu has put the text back into the field.
+                            Queue.mainQueue().after(0.4) {
+                                selfController?.chatDisplayNode.openAICompose()
+                            }
+                        },
+                        turnOff: { [weak selfController] in
+                            // The note says what changed once the menu is gone.
+                            selfController?.chatDisplayNode.textInputPanelNode?.turnOffAlwaysAI(noticeDelay: 0.4)
+                        }
+                    )
+                }
+            }
+            
             let controller = makeChatSendMessageActionSheetController(
                 initialData: initialData,
                 context: selfController.context,
@@ -306,6 +338,7 @@ func chatMessageDisplaySendMessageOptions(selfController: ChatControllerImpl, no
                     hasTimers: false,
                     sendPaidMessageStars: selfController.presentationInterfaceState.sendPaidMessageStars,
                     isMonoforum: selfController.presentationInterfaceState.renderedPeer?.peer?.isMonoForum ?? false,
+                    aiRewrite: aiRewrite,
                     nagramTranslateInput: nagramTranslateInput // MARK: NAGRAM
                 )),
                 hasEntityKeyboard: hasEntityKeyboard,
@@ -360,7 +393,7 @@ func chatMessageDisplaySendMessageOptions(selfController: ChatControllerImpl, no
                     if case .customChatContents = selfController.presentationInterfaceState.subject {
                         return nil
                     }
-                    return makeRichTextSendPreview(context: selfController.context, content: selfController.presentationInterfaceState.interfaceState.composeInputState.content, mediaPreview: mediaPreview)
+                    return makeRichTextSendPreview(context: selfController.context, peerId: selfController.chatLocation.peerId, content: selfController.presentationInterfaceState.interfaceState.composeInputState.content, mediaPreview: mediaPreview) // MARK: NAGRAM
                 }()
             )
             selfController.sendMessageActionsController = controller

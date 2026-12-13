@@ -177,8 +177,20 @@ final class ChatMediaSendMessagesTests: XCTestCase {
         named.fileName = "IMG_0001.MOV"
         let long = try XCTUnwrap(build([named])[0].media as? TelegramMediaFile)
         XCTAssertTrue(hasHintFileIsLarge(long))
-        XCTAssertEqual(fileName(long), "IMG_0001.MOV")
+        XCTAssertEqual(fileName(long), "IMG_0001.mp4")
         XCTAssertEqual(videoAttribute(long)?.size, PixelDimensions(width: 464, height: 848))
+    }
+
+    // The re-encoded video is MP4 whatever the asset's name says; a "….mov" name made the server refuse it as a
+    // self-destructing video (bugs.telegram.org/c/68342).
+    func testLibraryVideoFileNameTakesMp4Extension() {
+        XCTAssertEqual(chatMediaSendLibraryFileName("IMG_0001.MOV"), "IMG_0001.mp4")
+        XCTAssertEqual(chatMediaSendLibraryFileName("export 2026.mov"), "export 2026.mp4")
+        XCTAssertEqual(chatMediaSendLibraryFileName("clip.mp4"), "clip.mp4")
+        XCTAssertEqual(chatMediaSendLibraryFileName("clip"), "clip.mp4")
+        XCTAssertEqual(chatMediaSendLibraryFileName("dir/clip.MOV"), "clip.mp4")
+        XCTAssertEqual(chatMediaSendLibraryFileName(""), "video.mp4")
+        XCTAssertEqual(chatMediaSendLibraryFileName(nil), "video.mp4")
     }
 
     private func withPreferredVideoPreset(_ value: Int?, _ body: () throws -> Void) rethrows {
@@ -436,6 +448,19 @@ final class ChatMediaSendMessagesTests: XCTestCase {
         chatMediaSendPersistHighQualityPhoto(false, defaults: defaults)
         XCTAssertFalse(chatMediaSendInitialHighQualityPhoto(defaults: defaults))
         defaults.removePersistentDomain(forName: "chat-media-send-hd-tests")
+    }
+
+    // MARK: NAGRAM — The share extension sizes shared photos by this choice, so sending must save it where the extension reads it.
+    func testHdPersistedWhereShareExtensionReadsIt() throws {
+        let defaults = try XCTUnwrap(TGMediaEditingContext.highQualityPhotoDefaults())
+        let saved = defaults.object(forKey: chatMediaSendHighQualityPhotoDefaultsKey)
+        defer {
+            defaults.set(saved, forKey: chatMediaSendHighQualityPhotoDefaultsKey)
+        }
+        chatMediaSendPersistHighQualityPhoto(true)
+        XCTAssertTrue(TGMediaEditingContext.savedHighQualityPhoto())
+        chatMediaSendPersistHighQualityPhoto(false)
+        XCTAssertFalse(TGMediaEditingContext.savedHighQualityPhoto())
     }
 
     func testCoverImageBecomesVideoCover() throws {

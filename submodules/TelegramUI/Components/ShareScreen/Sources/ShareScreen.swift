@@ -16,6 +16,8 @@ import ShareController
 import AnimatedTextComponent
 import UndoUI
 import SaveToCameraRoll
+import NagramMediaActions // MARK: NAGRAM
+import NagramStrings // MARK: NAGRAM
 import AsyncDisplayKit
 import AuthConfirmationScreen
 import AccountPeerContextItem
@@ -284,6 +286,8 @@ public final class ShareScreen: ViewControllerComponentContainer {
     }
     public var actionCompleted: (() -> Void)?
     public var linkCopied: ((Int32?) -> Void)?
+    /// The content goes to the system's share sheet.
+    public var externalShareStarted: (() -> Void)?
     public var dismissed: (() -> Void)?
 
     private var context: AccountContext
@@ -299,6 +303,9 @@ public final class ShareScreen: ViewControllerComponentContainer {
     fileprivate private(set) var startAtTimestampEnabled = false
     private let peerDisposable = MetaDisposable()
     private let showSenderNames = ValuePromise<Bool>(true)
+    private var showsSenderNames = true {
+        didSet { self.showSenderNames.set(self.showsSenderNames) }
+    }
     fileprivate let contentReady = Promise<Bool>(false)
     public var shareStory: (() -> Void)? {
         didSet { self.refreshComponent() }
@@ -307,6 +314,7 @@ public final class ShareScreen: ViewControllerComponentContainer {
     fileprivate let externalConfiguration: ShareScreenExternalConfiguration?
     fileprivate var loadingNode: ASDisplayNode?
     fileprivate var captureCaption: (() -> NSAttributedString)?
+    fileprivate var dismissEmojiSearch: (() -> Void)?
     private let accountInUse = MetaDisposable()
     private let completionDisposable = MetaDisposable()
     private var uploadCompleted = false
@@ -314,6 +322,8 @@ public final class ShareScreen: ViewControllerComponentContainer {
     fileprivate let externalShareSubject: ShareControllerSubject?
     private let shareAsLink: Bool
     private let saveDisposable = MetaDisposable()
+    // MARK: NAGRAM — After a partial save, retry only the remaining items.
+    private var savedPhotoReferences: [AnyMediaReference] = []
     fileprivate var isSaving = false {
         didSet { if self.isSaving != oldValue { self.model.changed() } }
     }
@@ -508,7 +518,7 @@ public final class ShareScreen: ViewControllerComponentContainer {
                 dismiss(.default)
                 guard let self, self.context.account.id != account.context.account.id else { return }
                 self.caption = self.captureCaption?() ?? self.caption
-                self.view.endEditing(true)
+                self.endEditing()
                 self.model.updated = nil
                 self.context = account.context
                 self.model = ShareScreenState(context: account.context)
@@ -524,14 +534,22 @@ public final class ShareScreen: ViewControllerComponentContainer {
         self.presentInGlobalOverlay(menu)
     }
 
+    private var showsSenderNameOptions: Bool {
+        return self.externalConfiguration == nil && self.sender.sendsForwards
+    }
+
+    /// "Hide Sender's Name" from the Send button's menu, for whichever send follows: the menu's own or the button's.
+    private var hidesSenderNames: Bool {
+        return self.showsSenderNameOptions && !self.showsSenderNames
+    }
+
     fileprivate func presentSendOptions(source: UIView) {
         guard !self.sender.isSending, !self.model.selection.peers.isEmpty else { return }
         let data = self.context.sharedContext.currentPresentationData.with { $0 }
         let isExternal = self.externalConfiguration != nil
-        let showsSenderNameOptions = !isExternal && self.sender.sendsForwards
+        let showsSenderNameOptions = self.showsSenderNameOptions
         let canSendInHighQuality = self.canSendInHighQuality
-        let showNames = self.showSenderNames
-        let items: Signal<ContextController.Items, NoError> = showNames.get()
+        let items: Signal<ContextController.Items, NoError> = self.showSenderNames.get()
         |> map { [weak self] showNamesValue -> ContextController.Items in
             func sendItem(_ title: String, icon: String, silently: Bool) -> ContextMenuItem {
                 return .action(ContextMenuActionItem(text: title, icon: { theme in
@@ -539,15 +557,14 @@ public final class ShareScreen: ViewControllerComponentContainer {
                 }, action: { _, dismiss in
                     dismiss(.default)
                     guard let self else { return }
-                    self.sender.hidesSenderNames = showsSenderNameOptions && !showNamesValue
-                    self.sender.send(peers: self.model.selection.peers, topics: self.model.selection.topics, caption: self.captureCaption?() ?? self.caption, silently: silently)
+                    self.sender.send(peers: self.model.selection.peers, topics: self.model.selection.topics, caption: self.captureCaption?() ?? self.caption, silently: silently, hidesSenderNames: self.hidesSenderNames)
                 }))
             }
             func checkItem(_ title: String, isChecked: Bool, value: Bool) -> ContextMenuItem {
                 return .action(ContextMenuActionItem(text: title, icon: { theme in
                     isChecked ? generateTintedImage(image: UIImage(bundleImageName: "Chat/Context Menu/Check"), color: theme.contextMenu.primaryColor) : UIImage()
                 }, action: { _, _ in
-                    showNames.set(value)
+                    self?.showsSenderNames = value
                 }))
             }
             var items: [ContextMenuItem] = []
@@ -572,12 +589,16 @@ public final class ShareScreen: ViewControllerComponentContainer {
         guard let configuration = self.externalConfiguration, !self.uploadCompleted else { return }
         let data = self.context.sharedContext.currentPresentationData.with { $0 }
         if self.loadingNode == nil { self.caption = self.captureCaption?() ?? self.caption }
-        self.view.endEditing(true)
+        self.endEditing()
         let previousNode = self.loadingNode
-        if case let .preparing(long) = status, long, !(self.loadingNode is ShareProlongedLoadingContainerNode) {
-            self.loadingNode = ShareProlongedLoadingContainerNode(theme: data.theme, strings: data.strings, forceNativeAppearance: true, environment: configuration.environment)
-        } else if self.loadingNode == nil {
-            self.loadingNode = ShareLoadingContainerNode(theme: data.theme, forceNativeAppearance: true)
+        // Every send plays the animation; only one that uploads (`.preparing(true)`: photos, videos, larger files)
+        // adds the percentage and the bar. The send's own `.progress` follows text and contacts too, so it says nothing.
+        var displaysProgress = false
+        if case .preparing(true) = status { displaysProgress = true }
+        if let loadingNode = self.loadingNode as? ShareProlongedLoadingContainerNode {
+            if displaysProgress { loadingNode.setDisplaysProgress(true, animated: true) }
+        } else {
+            self.loadingNode = ShareProlongedLoadingContainerNode(theme: data.theme, strings: data.strings, forceNativeAppearance: true, environment: configuration.environment, displaysProgress: displaysProgress)
         }
         let loadingState: ShareLoadingState
         switch status {
@@ -606,6 +627,13 @@ public final class ShareScreen: ViewControllerComponentContainer {
     required public init(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
     deinit { self.accountInUse.dispose(); self.completionDisposable.dispose(); self.linkDisposable.dispose(); self.groupDisposable.dispose(); self.saveDisposable.dispose(); self.peerDisposable.dispose() }
 
+    // MARK: NAGRAM — Profile videos also carry the animated flag but are saved as videos.
+    private func gifFileForPhotos(_ reference: AnyMediaReference) -> FileMediaReference? {
+        if case .avatarList = reference { return nil }
+        guard let file = reference.concrete(TelegramMediaFile.self), nagramIsGifForExport(file.media) else { return nil }
+        return file
+    }
+
     fileprivate var copyTitle: String? {
         let strings = self.context.sharedContext.currentPresentationData.with { $0.strings }
         switch self.preferredAction {
@@ -613,8 +641,17 @@ public final class ShareScreen: ViewControllerComponentContainer {
         case .saveToCameraRoll:
             switch self.subject {
             case .image: return strings.Gallery_SaveImage
-            case let .media(reference): return (reference.media as? TelegramMediaFile)?.isVideo == true ? strings.Gallery_SaveVideo : strings.Gallery_SaveImage
-            case .messages: return strings.Preview_SaveToCameraRoll
+            // MARK: NAGRAM — Use the GIF label for the single animation being saved.
+            case let .media(reference):
+                if self.gifFileForPhotos(reference) != nil {
+                    return ngI18n("Nagram.MessageMenu.SaveGifToCameraRoll", strings.baseLanguageCode)
+                }
+                return (reference.media as? TelegramMediaFile)?.isVideo == true ? strings.Gallery_SaveVideo : strings.Gallery_SaveImage
+            case let .messages(messages):
+                if messages.count == 1, let file = messages[0].effectiveMedia.first as? TelegramMediaFile, nagramIsGifForExport(file) {
+                    return ngI18n("Nagram.MessageMenu.SaveGifToCameraRoll", strings.baseLanguageCode)
+                }
+                return strings.Preview_SaveToCameraRoll
             default: break
             }
         case .default: break
@@ -629,12 +666,18 @@ public final class ShareScreen: ViewControllerComponentContainer {
         return self.copyIsLink ? strings.ShareMenu_CopyShareLink : strings.Conversation_ContextMenuCopy
     }
 
+    /// The emoji search field is in the keyboard's window, out of reach of the view's `endEditing`.
+    private func endEditing() {
+        self.dismissEmojiSearch?()
+        self.view.endEditing(true)
+    }
+
     fileprivate func close(animated: Bool = true) {
         guard !self.sender.isEnqueuing, !self.isClosing else { return }
         self.isClosing = true
         self.sender.cancelPreparation(notify: false)
         if animated && self.externalConfiguration == nil {
-            self.view.endEditing(true)
+            self.endEditing()
             self.animateOut.invoke(Action { [weak self] _ in self?.dismiss() })
         } else {
             // The sheet has already completed its interactive dismissal.
@@ -686,7 +729,7 @@ public final class ShareScreen: ViewControllerComponentContainer {
             if self.copyIsLink, let linkCopied = self.linkCopied { linkCopied(self.effectiveStartTimestamp) } else { self.actionCompleted?() }
             self.close()
         } else {
-            self.sender.send(peers: self.model.selection.peers, topics: self.model.selection.topics, caption: caption)
+            self.sender.send(peers: self.model.selection.peers, topics: self.model.selection.topics, caption: caption, hidesSenderNames: self.hidesSenderNames)
         }
     }
 
@@ -709,23 +752,51 @@ public final class ShareScreen: ViewControllerComponentContainer {
         }
         guard !references.isEmpty else { return }
         self.isSaving = true
-        self.saveDisposable.set((combineLatest(references.map { location, reference in
-            SaveToCameraRoll.saveToCameraRoll(context: self.context, userLocation: location, mediaReference: reference) |> takeLast
-        }) |> filter { values in values.allSatisfy { $0 >= 1.0 } } |> take(1) |> deliverOnMainQueue).start(next: { [weak self] _ in
+        // MARK: NAGRAM — Export each animation as GIF, including in a mixed selection.
+        self.saveDisposable.set((combineLatest(references.map { location, reference -> Signal<Bool, NoError> in
+            if self.savedPhotoReferences.contains(reference) {
+                return .single(true)
+            }
+            if let file = self.gifFileForPhotos(reference) {
+                return nagramSaveGifToCameraRoll(context: self.context, fileReference: file, userLocation: location)
+            }
+            let save = SaveToCameraRoll.saveToCameraRoll(context: self.context, userLocation: location, mediaReference: reference)
+            return last(signal: save) |> map { ($0 ?? 0.0) >= 1.0 }
+        }) |> take(1) |> deliverOnMainQueue).start(next: { [weak self] saved in
             guard let self else { return }
             self.isSaving = false
+            guard saved.allSatisfy({ $0 }) else {
+                self.savedPhotoReferences = zip(references, saved).compactMap { entry, success in
+                    return success ? entry.1 : nil
+                }
+                let data = self.context.sharedContext.currentPresentationData.with { $0 }
+                self.present(UndoOverlayController(presentationData: data, content: .info(title: nil, text: ngI18n("Nagram.MessageMenu.SaveToPhotosFailed", data.strings.baseLanguageCode), timeout: nil, customUndoText: nil), elevatedLayout: false, animateInAsReplacement: false, action: { _ in false }), in: .window(.root))
+                return
+            }
             self.actionCompleted?()
             self.close()
         }, completed: { [weak self] in self?.isSaving = false }))
     }
 
+    /// Content that went to another app through the system's share sheet is shared, so the sheet closes behind it; a
+    /// system sheet the user cancelled leaves it open.
+    static func closesAfterExternalShare(activityType: UIActivity.ActivityType?, completed: Bool) -> Bool {
+        return completed && activityType != nil
+    }
+
     fileprivate func externalShare() {
         guard !self.sender.isSending else { return }
+        if self.externalShareSubject != nil || self.effectiveCopyText != nil {
+            self.externalShareStarted?()
+        }
+        let completion: (UIActivity.ActivityType?, Bool) -> Void = { [weak self] activityType, completed in
+            guard let self, ShareScreen.closesAfterExternalShare(activityType: activityType, completed: completed) else { return }
+            self.close()
+        }
         if let subject = self.externalShareSubject {
-            let controller = self.context.sharedContext.makeShareController(context: self.context, params: ShareControllerParams(subject: subject, externalShare: true, immediateExternalShare: true, shareAsLink: self.shareAsLink))
-            self.present(controller, in: .window(.root))
+            presentExternalShare(context: self.context, subject: subject, shareAsLink: self.shareAsLink, completion: completion)
         } else if let text = self.effectiveCopyText {
-            presentExternalShare(context: self.context, text: text, parentController: self)
+            presentExternalShare(context: self.context, text: text, parentController: self, completion: completion)
         }
     }
 
@@ -754,7 +825,7 @@ public final class ShareScreen: ViewControllerComponentContainer {
         ), elevatedLayout: false, animateInAsReplacement: false, action: { [weak self] action in
             guard let self else { return false }
             if case .undo = action, let navigation = self.navigationController as? NavigationController {
-                self.view.endEditing(true)
+                self.endEditing()
                 let controller = self.context.sharedContext.makePremiumIntroController(context: self.context, source: .settings, forceDark: false, dismissed: nil)
                 controller.navigationPresentation = .modal
                 navigation.pushViewController(controller)
@@ -770,17 +841,18 @@ public final class ShareScreen: ViewControllerComponentContainer {
             return
         }
         if case .community = peer {
-            self.view.endEditing(true)
+            self.endEditing()
             self.model.openCommunity(peer)
         } else if !self.model.selection.contains(peer.id), peer._asPeer().isForumOrMonoForum {
-            self.view.endEditing(true)
+            self.endEditing()
             self.model.openForum(peer)
-        } else if self.model.isSearching && !self.model.query.isEmpty {
+        } else if self.model.isSearching && !self.model.peersQuery.isEmpty {
+            // The rows on screen answer `peersQuery`: a typed query's results may still be on their way.
             if !self.model.selection.contains(peer.id) {
                 self.model.selection.toggle(peer)
             }
             self.model.noteSelectedInSearch(peer)
-            self.view.endEditing(true)
+            self.endEditing()
             self.model.setSearching(false)
         } else {
             self.model.selection.toggle(peer)
@@ -792,7 +864,7 @@ public final class ShareScreen: ViewControllerComponentContainer {
     fileprivate func createGroup(caption: NSAttributedString) {
         guard !self.sender.isSending else { return }
         self.caption = caption
-        self.view.endEditing(true)
+        self.endEditing()
         let users = self.model.selection.peers.filter { peer in
             if case let .user(user) = peer { return user.botInfo == nil && user.id != self.context.account.peerId }
             return false
@@ -938,6 +1010,7 @@ private final class ShareScreenComponent: Component {
                 self.panelState.initialCaption = component.initialCaption
             }
             (controller() as? ShareScreen)?.captureCaption = { [weak self] in self?.panelState.caption() ?? NSAttributedString(string: "") }
+            (controller() as? ShareScreen)?.dismissEmojiSearch = { [weak self] in self?.panelState.dismissEmojiSearch() }
             let selected = model.selection.peers
             var subtitle: [AnimatedTextComponent.Item] = []
             if selected.isEmpty {
@@ -947,7 +1020,7 @@ private final class ShareScreenComponent: Component {
                     if index != 0 {
                         subtitle.append(AnimatedTextComponent.Item(id: "separator-\(peer.id)", isUnbreakable: true, content: .text(", ")))
                     }
-                    let name = peer.id == model.context.account.peerId ? strings.DialogList_SavedMessages : model.displayPeer(peer).compactDisplayTitle
+                    let name = peer.id == model.context.account.peerId ? strings.DialogList_SavedMessages : model.compactDisplayTitle(peer) // MARK: NAGRAM
                     subtitle.append(AnimatedTextComponent.Item(id: peer.id, isUnbreakable: true, content: .text(name)))
                 }
             }
@@ -1020,7 +1093,8 @@ private final class ShareScreenComponent: Component {
             let sheetDefaultHeight: CGFloat = loadingNode == nil ? min(540.0, height) : (loadingNode is ShareProlongedLoadingContainerNode ? 420.0 : 260.0)
             let size = self.sheet.update(transition: transition, component: AnyComponent(ResizableSheetComponent<EnvironmentType>(
                 content: AnyComponent(ShareScreenBodyComponent(content: AnyComponent(content), loadingNode: loadingNode, loadingHeight: isEmbedded ? height : sheetDefaultHeight)),
-                titleItem: AnyComponent(ShareScreenHeaderComponent(title: nestedPeer.map { model.displayPeer($0).compactDisplayTitle } ?? strings.ShareScreen_Title, subtitle: model.forumPeer == nil ? subtitle : [AnimatedTextComponent.Item(id: "topic", isUnbreakable: true, content: .text(model.forumPeer?._asPeer().isMonoForum == true ? strings.ShareMenu_SelectChats : strings.ShareMenu_SelectTopic))], theme: theme, isHidden: loadingNode == nil && model.isSearching && nestedPeer == nil)),
+                // MARK: NAGRAM
+                titleItem: AnyComponent(ShareScreenHeaderComponent(title: nestedPeer.map(model.compactDisplayTitle) ?? strings.ShareScreen_Title, subtitle: model.forumPeer == nil ? subtitle : [AnimatedTextComponent.Item(id: "topic", isUnbreakable: true, content: .text(model.forumPeer?._asPeer().isMonoForum == true ? strings.ShareMenu_SelectChats : strings.ShareMenu_SelectTopic))], theme: theme, isHidden: loadingNode == nil && model.isSearching && nestedPeer == nil)),
                 leftItem: AnyComponent(ShareScreenBarButtonComponent(theme: theme, title: nestedPeer == nil ? strings.Common_Close : strings.Common_Back, icon: nestedPeer == nil ? "Navigation/Close" : "Navigation/Back", isVisible: loadingNode != nil || !model.isSearching || nestedPeer != nil, action: {
                     if loadingNode != nil { (controller() as? ShareScreen)?.close() } else if model.forumPeer != nil { model.closeForum() } else if model.communityPeer != nil { model.closeCommunity() } else { (controller() as? ShareScreen)?.close() }
                 })),
@@ -1076,8 +1150,9 @@ private final class ShareScreenComponent: Component {
                     self.pendingSearchExitExpansion = nil
                     view.setExpansionFraction(expansion, transition: transition)
                 } else if model.isSearching && inputHeightChanged, let previousContentOffset {
-                    // Keyboard changes alter the sheet's collapsed inset. Keep
-                    // the list at the same offset relative to the expanded sheet.
+                    // Locked expanded, the sheet keeps its inset through keyboard
+                    // changes (#210); where it did not, keep the list at the same
+                    // offset relative to the expanded sheet.
                     view.setContentScrollOffset(max(0.0, previousContentOffset), transition: transition)
                 }
             }

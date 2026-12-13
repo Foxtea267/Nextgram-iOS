@@ -16,8 +16,9 @@ import TelegramNotices
 import TelegramStringFormatting
 import PeerInfoPaneNode
 import MediaGrid
-import NagramSettings // MARK: NEXTGRAM
-import NagramSettingsSignal // MARK: NEXTGRAM
+import NagramSensitiveMedia // MARK: NAGRAM
+import NagramSettingsSignal // MARK: NAGRAM
+import CoreList
 
 private final class MediaGridPaneHostNode: ASDisplayNode {
     let gridView: MediaGridView
@@ -35,6 +36,11 @@ private final class MediaGridPaneHostNode: ASDisplayNode {
 }
 
 public final class PeerInfoMediaGridPaneNode: ASDisplayNode, PeerInfoVisualMediaPane, MediaGridPaneCellProvider, SparseItemGridScrollingTarget {
+    /// The grid's engine: the profile page links to it (render-server motion plan 2).
+    public var scrollEngine: PhysicsScrollEngine? {
+        return self.gridView.scrollEngine
+    }
+
     private let context: AccountContext
     private let peerId: EnginePeer.Id
     private let chatLocation: ChatLocation
@@ -66,7 +72,6 @@ public final class PeerInfoMediaGridPaneNode: ASDisplayNode, PeerInfoVisualMedia
     private var revealedSpoilerMessageIds = Set<EngineMessage.Id>()
     private var storedStateDisposable: Disposable?
     private var presentationDataDisposable: Disposable?
-    private var nextgramSpoilerDisposable: Disposable? // MARK: NEXTGRAM
     private var presentationData: PresentationData
     private(set) var checkTheme: CheckNodeTheme
     private(set) var shimmerColors: MediaGridPaneShimmerColors
@@ -176,6 +181,10 @@ public final class PeerInfoMediaGridPaneNode: ASDisplayNode, PeerInfoVisualMedia
             for id in ids {
                 if case let .chat(accountId, messageId, media) = id, accountId == self.context.account.id {
                     hiddenMedia[messageId] = [EngineMedia(media)]
+                    // MARK: NAGRAM — Only remember a spoiler that was concealed when the gallery opened it.
+                    if self.hiddenMedia[messageId] == nil, let index = self.dataSource.index(of: messageId), let message = self.dataSource.message(at: index), self.context.mediaConcealment(for: message).spoiler {
+                        self.revealedSpoilerMessageIds.insert(messageId)
+                    }
                 }
             }
             self.hiddenMedia = hiddenMedia
@@ -188,14 +197,9 @@ public final class PeerInfoMediaGridPaneNode: ASDisplayNode, PeerInfoVisualMedia
             self.updateHiddenMedia()
         })
 
-        // MARK: NEXTGRAM — Refresh retained profile panes when the preference changes.
-        self.nextgramSpoilerDisposable = (nagramBoolSignal("nagram.autoRevealSpoilers", defaultValue: false)
-        |> deliverOnMainQueue).start(next: { [weak self] _ in
-            self?.refreshVisibleCells(animated: false)
-        })
-
-        self.presentationDataDisposable = (context.sharedContext.presentationData
-        |> deliverOnMainQueue).start(next: { [weak self] presentationData in
+        // MARK: NAGRAM — Refresh already-visible cells when spoiler presentation changes.
+        self.presentationDataDisposable = (combineLatest(context.sharedContext.presentationData, nagramAutoShowMaskedContentSignal(), nagramBoolSignal("nagram.autoRevealSpoilers", defaultValue: false)) // MARK: NEXTGRAM
+        |> deliverOnMainQueue).start(next: { [weak self] presentationData, _, _ in
             guard let self else {
                 return
             }
@@ -224,7 +228,6 @@ public final class PeerInfoMediaGridPaneNode: ASDisplayNode, PeerInfoVisualMedia
         self.hiddenMediaDisposable?.dispose()
         self.storedStateDisposable?.dispose()
         self.presentationDataDisposable?.dispose()
-        self.nextgramSpoilerDisposable?.dispose() // MARK: NEXTGRAM
     }
 
     private static func shimmerColors(theme: PresentationTheme) -> MediaGridPaneShimmerColors {
@@ -235,16 +238,21 @@ public final class PeerInfoMediaGridPaneNode: ASDisplayNode, PeerInfoVisualMedia
         return (self.gridView.contentOffset, self.gridView.bounds.height)
     }
 
+    // MARK: NAGRAM
+    func updateSensitiveMedia(at index: Int, cell: MediaGridPaneCellLayer) {
+        let message = self.dataSource.message(at: index)
+        let media = message.flatMap { mediaGridPaneSelectedMedia($0, preferVideoCover: false) }
+        let width = mediaGridPanePreviewWidth(cellPointWidth: cell.targetPixelWidth / UIScreenScale)
+        cell.sensitiveMedia.update(context: self.context, peerId: message?.id.peerId, media: media, host: cell, display: .grid(width: width), allowsPersistentCache: message?.allowsSensitiveMediaDiskCache == true)
+    }
+
     func cellState(at index: Int) -> MediaGridPaneCellState? {
         guard let message = self.dataSource.message(at: index) else {
             return nil
         }
-        let rawMessage = message._asMessage()
-        // MARK: NEXTGRAM — Match chat spoiler preferences; sensitive-content consent stays independent.
-        var hasSpoiler = !NagramSettings.shared.autoRevealSpoilers && rawMessage.attributes.contains(where: { $0 is MediaSpoilerMessageAttribute }) && !self.revealedSpoilerMessageIds.contains(message.id)
-        if rawMessage.isSensitiveContent(platform: "ios", contentSettings: self.context.currentContentSettings.with { $0 }) {
-            hasSpoiler = true
-        }
+        // MARK: NAGRAM
+        let concealment = self.context.mediaConcealment(for: message)
+        var hasSpoiler = concealment.sensitive || (concealment.spoiler && !self.revealedSpoilerMessageIds.contains(message.id))
         let isHidden = self.hiddenMedia[message.id] != nil
         if isHidden {
             hasSpoiler = false
@@ -321,6 +329,32 @@ public final class PeerInfoMediaGridPaneNode: ASDisplayNode, PeerInfoVisualMedia
         }
         self.gridView.onTapItem = { [weak self] index in
             self?.handleTap(index: index)
+        }
+        // VoiceOver: tiles read as on the SparseItemGrid pane (`visualMediaAccessibilityText`), `.selected` when picked;
+        // activation is the tap, "More" the long-press menu at the levels that have it.
+        self.gridView.accessibilityItem = { [weak self] index in
+            guard let self, let message = self.dataSource.message(at: index) else {
+                return nil
+            }
+            let (label, value) = visualMediaAccessibilityText(message: message, strings: self.presentationData.strings, dateTimeFormat: self.presentationData.dateTimeFormat)
+            var traits: UIAccessibilityTraits = .button
+            if let selectionState = self.chatControllerInteraction.selectionState, selectionState.selectedIds.contains(message.id) {
+                traits.insert(.selected)
+            }
+            var customActions: [UIAccessibilityCustomAction] = []
+            if self.gridView.level.isInteractive {
+                customActions.append(UIAccessibilityCustomAction(name: self.presentationData.strings.Common_More, actionHandler: { [weak self] _ in
+                    guard let self, let message = self.dataSource.message(at: index), let frame = self.gridView.frameForItem(at: index) else {
+                        return false
+                    }
+                    self.chatControllerInteraction.openMessageContextActions(message._asMessage(), self, self.view.convert(frame, from: self.gridView), nil)
+                    return true
+                }))
+            }
+            return MediaGridView.AccessibilityItem(label: label, value: value, traits: traits, customActions: customActions, activate: { [weak self] in
+                self?.handleTap(index: index)
+                return true
+            })
         }
         self.gridView.isItemSelected = { [weak self] index in
             guard let self, let message = self.dataSource.message(at: index) else {
@@ -589,7 +623,7 @@ public final class PeerInfoMediaGridPaneNode: ASDisplayNode, PeerInfoVisualMedia
         }
         if let selectionState = self.chatControllerInteraction.selectionState {
             self.chatControllerInteraction.toggleMessagesSelection([message.id], !selectionState.selectedIds.contains(message.id))
-        } else if !message._asMessage().isSensitiveContent(platform: "ios", contentSettings: self.context.currentContentSettings.with { $0 }) {
+        } else if !self.context.mediaConcealment(for: message).sensitive { // MARK: NAGRAM
             let _ = self.chatControllerInteraction.openMessage(message._asMessage(), OpenMessageParams(mode: .default))
         }
     }
@@ -825,6 +859,8 @@ public final class PeerInfoMediaGridPaneNode: ASDisplayNode, PeerInfoVisualMedia
         guard let index = self.dataSource.index(of: messageId), let cell = self.visibleCell(at: index), let frame = self.gridView.frameForItem(at: index) else {
             return nil
         }
+        // MARK: NAGRAM — The transition proxy copies raw pixels without the cover.
+        guard !cell.sensitiveMedia.isCovered else { return nil }
         let proxyNode = ASDisplayNode()
         proxyNode.frame = self.view.convert(frame, from: self.gridView)
         proxyNode.contents = cell.contents
@@ -853,9 +889,7 @@ public final class PeerInfoMediaGridPaneNode: ASDisplayNode, PeerInfoVisualMedia
     }
 
     public func updateHiddenMedia() {
-        for id in self.hiddenMedia.keys {
-            self.revealedSpoilerMessageIds.insert(id)
-        }
+        // MARK: NAGRAM
         self.refreshVisibleCells(animated: false)
     }
 

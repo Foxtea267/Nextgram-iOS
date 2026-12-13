@@ -25,6 +25,7 @@ swift_library(
         "//submodules/Sunrise:Sunrise",
         "//submodules/TinyThumbnail:TinyThumbnail",
         "//submodules/FastBlur:FastBlur",
+        "//submodules/Emoji:Emoji",
         "//Telegram:PresentationStrings",
     ],
     visibility = [
@@ -44,6 +45,7 @@ swift_library(
         "//submodules/TelegramCore:TelegramCore",
         "//submodules/Display:Display",
         "//submodules/Postbox:Postbox",
+        "//submodules/MediaResources:MediaResources",
     ],
 )
 

@@ -23,6 +23,19 @@ public func nagramBoolSignal(_ key: String, defaultValue: Bool) -> Signal<Bool, 
     return (initial |> then(changes)) |> distinctUntilChanged
 }
 
+public func nagramShowFoldersInShareSheetSignal() -> Signal<Bool, NoError> {
+    guard NagramShareFolderPreference.isShareExtension else {
+        return nagramBoolSignal(NagramShareFolderPreference.key, defaultValue: true)
+    }
+    return Signal { subscriber in
+        return ActionDisposable(action: NagramShareFolderPreference.observeInShareExtension { subscriber.putNext($0) })
+    } |> distinctUntilChanged
+}
+
+public func nagramShowAppBadgeSignal() -> Signal<Bool, NoError> {
+    return nagramObservedSetting { NagramSettings.shared.showAppBadge }
+}
+
 public func nagramStringSignal(_ key: String, defaultValue: String) -> Signal<String, NoError> {
     let initial = Signal<String, NoError>.single(NagramDemoMode.userDefaults.string(forKey: key) ?? defaultValue)
     let changes = Signal<String, NoError> { subscriber in
@@ -102,17 +115,134 @@ public func nagramChatHeaderEffectsSignal(global: Bool = false) -> Signal<(Bool,
     |> distinctUntilChanged(isEqual: { $0 == $1 })
 }
 
-public func nextgramChatAliasesSignal(accountPeerId: Int64) -> Signal<[String: String], NoError> {
-    return Signal<[String: String], NoError> { subscriber in
-        let publish = {
-            subscriber.putNext(NextgramChatAliases.all(accountPeerId: accountPeerId))
+public struct NagramChatListRowLayout: Equatable {
+    public let size: NagramChatListRowSize
+    public let previewStyle: NagramChatListMessagePreviewStyle
+
+    public init() {
+        let settings = NagramSettings.shared
+        self.size = settings.chatListRowSize
+        self.previewStyle = settings.chatListMessagePreviewStyleMode
+    }
+}
+
+public func nagramChatListRowLayoutSignal() -> Signal<NagramChatListRowLayout, NoError> {
+    return nagramObservedSetting { NagramChatListRowLayout() }
+}
+
+public func nagramChatSwipeLayoutSignal() -> Signal<NagramChatSwipeLayout, NoError> {
+    return nagramObservedSetting { NagramSettings.shared.chatSwipeLayout }
+}
+
+public func nagramAutoShowMaskedContentSignal() -> Signal<Bool, NoError> {
+    return nagramBoolSignal(NagramSettings.autoShowMaskedContentKey, defaultValue: false)
+}
+
+public func nagramMaskSensitiveMediaSignal() -> Signal<Bool, NoError> {
+    return nagramObservedSetting { NagramSettings.shared.maskSensitiveMedia }
+}
+
+public func nagramSensitiveMediaBackendSignal() -> Signal<NagramSensitiveMediaBackend, NoError> {
+    return nagramObservedSetting { NagramSettings.shared.sensitiveMediaBackend }
+}
+
+public func nagramSensitiveMediaScopesSignal() -> Signal<Set<NagramSensitiveMediaScope>, NoError> {
+    return nagramObservedSetting { NagramSettings.shared.sensitiveMediaScopes }
+}
+
+public func nagramSensitiveMediaContentTypesSignal() -> Signal<Set<NagramSensitiveMediaContentType>, NoError> {
+    return nagramObservedSetting { NagramSettings.shared.sensitiveMediaContentTypes }
+}
+
+private func nagramObservedSetting<T: Equatable>(_ read: @escaping () -> T) -> Signal<T, NoError> {
+    return Signal { subscriber in
+        let observer = NotificationCenter.default.addObserver(forName: UserDefaults.didChangeNotification, object: NagramDemoMode.userDefaults, queue: nil) { _ in
+            // UserDefaults can notify inside its setter. Read the values after the write finishes.
+            DispatchQueue.main.async { subscriber.putNext(read()) }
         }
-        let observer = NotificationCenter.default.addObserver(
-            forName: UserDefaults.didChangeNotification, object: NagramDemoMode.userDefaults, queue: .main
-        ) { _ in
-            publish()
+        subscriber.putNext(read())
+        return ActionDisposable { NotificationCenter.default.removeObserver(observer) }
+    }
+    |> distinctUntilChanged
+}
+
+public func nagramChineseScriptModeSignal() -> Signal<NagramChineseScriptMode, NoError> {
+    return nagramStringSignal(NagramSettings.chineseScriptModeKey, defaultValue: NagramChineseScriptMode.off.rawValue)
+    |> map { NagramChineseScriptMode(rawValue: $0) ?? .off }
+    |> distinctUntilChanged
+}
+
+private func nagramPeerRemarkChanges<T: Equatable>(accountPeerId: Int64, read: @escaping () -> T) -> Signal<T, NoError> {
+    return Signal { subscriber in
+        let observer = NotificationCenter.default.addObserver(forName: .nagramPeerRemarksDidChange, object: nil, queue: .main) { notification in
+            if notification.userInfo?["accountPeerId"] as? Int64 == accountPeerId {
+                subscriber.putNext(read())
+            }
         }
-        publish()
+        subscriber.putNext(read())
+        return ActionDisposable { NotificationCenter.default.removeObserver(observer) }
+    }
+    |> distinctUntilChanged
+}
+
+public func nagramPeerRemarksSignal(accountPeerId: Int64) -> Signal<[Int64: String], NoError> {
+    return nagramPeerRemarkChanges(accountPeerId: accountPeerId) {
+        NagramSettings.shared.peerRemarks(accountPeerId: accountPeerId)
+    }
+}
+
+public func nagramPeerRemarkSignal(accountPeerId: Int64, peerId: Int64) -> Signal<String?, NoError> {
+    return nagramPeerRemarkChanges(accountPeerId: accountPeerId) {
+        NagramSettings.shared.peerRemark(accountPeerId: accountPeerId, peerId: peerId)
+    }
+}
+
+/// The profile reads its row settings on layout. Only redraw when a preference relevant to this peer changes.
+public func nagramProfileRowSettingsChanges(accountPeerId: Int64, peerId: Int64, threadId: Int64?) -> Signal<Void, NoError> {
+    func values() -> (flags: [Bool], chatRowLayout: NagramChatListRowLayout) {
+        let settings = NagramSettings.shared
+        let flags = [settings.hidePhoneInSettings, settings.groupDescriptionExternalLinks, settings.showProfileId, settings.showDC, settings.showRegDate, settings.showCommonGroupMessages, settings.showContactOriginalName, settings.autoFetchContactOriginalName, settings.allowBotContactOriginalName, settings.isRegexFilteringEnabled(peerId: peerId), settings.isAutoTranslateEnabled(accountPeerId: accountPeerId, peerId: peerId, threadId: threadId)]
+        return (flags, NagramChatListRowLayout())
+    }
+    return Signal { subscriber in
+        var previous = values()
+        let changed: (Notification) -> Void = { _ in
+            Queue.mainQueue().async {
+                let current = values()
+                if previous != current {
+                    previous = current
+                    subscriber.putNext(())
+                }
+            }
+        }
+        let originalNameChanged: (Notification) -> Void = { note in
+            if let changedUserId = note.userInfo?["userId"] as? Int64, changedUserId != peerId {
+                return
+            }
+            Queue.mainQueue().async {
+                subscriber.putNext(())
+            }
+        }
+        let defaults = NotificationCenter.default.addObserver(forName: UserDefaults.didChangeNotification, object: NagramDemoMode.userDefaults, queue: nil, using: changed)
+        let regex = NotificationCenter.default.addObserver(forName: Notification.Name("NagramRegexFiltersDidChange"), object: nil, queue: nil, using: changed)
+        let originalName = NotificationCenter.default.addObserver(forName: Notification.Name("NagramContactOriginalNameDidChange"), object: nil, queue: nil, using: originalNameChanged)
+        return ActionDisposable {
+            NotificationCenter.default.removeObserver(defaults)
+            NotificationCenter.default.removeObserver(regex)
+            NotificationCenter.default.removeObserver(originalName)
+        }
+    }
+}
+
+public func nagramProfilePaneSettingsSignal() -> Signal<[NagramProfilePaneScope: NagramProfilePaneSettings], NoError> {
+    func settings() -> [NagramProfilePaneScope: NagramProfilePaneSettings] {
+        return Dictionary(uniqueKeysWithValues: NagramProfilePaneScope.allCases.map { ($0, NagramSettings.shared.profilePaneSettings(for: $0)) })
+    }
+    return Signal { subscriber in
+        let observer = NotificationCenter.default.addObserver(forName: UserDefaults.didChangeNotification, object: NagramDemoMode.userDefaults, queue: .main) { _ in
+            subscriber.putNext(settings())
+        }
+        subscriber.putNext(settings())
         return ActionDisposable { NotificationCenter.default.removeObserver(observer) }
     }
     |> distinctUntilChanged
@@ -188,6 +318,7 @@ public func nagramGlassTransparencySignal() -> Signal<Int32, NoError> {
         var version: Int32 = 0
         var glassTransparencyMode = NagramSettings.shared.glassTransparencyMode
         var glassTransparencyPercent = NagramSettings.shared.glassTransparencyPercent
+        var controlHighlightEnabled = NagramSettings.shared.controlHighlightEnabled
         let defaultsObserver = NotificationCenter.default.addObserver(
             forName: UserDefaults.didChangeNotification,
             object: NagramDemoMode.userDefaults,
@@ -195,11 +326,13 @@ public func nagramGlassTransparencySignal() -> Signal<Int32, NoError> {
         ) { _ in
             let updatedMode = NagramSettings.shared.glassTransparencyMode
             let updatedPercent = NagramSettings.shared.glassTransparencyPercent
-            guard updatedMode != glassTransparencyMode || updatedPercent != glassTransparencyPercent else {
+            let updatedControlHighlight = NagramSettings.shared.controlHighlightEnabled
+            guard updatedMode != glassTransparencyMode || updatedPercent != glassTransparencyPercent || updatedControlHighlight != controlHighlightEnabled else {
                 return
             }
             glassTransparencyMode = updatedMode
             glassTransparencyPercent = updatedPercent
+            controlHighlightEnabled = updatedControlHighlight
             version += 1
             subscriber.putNext(version)
         }
@@ -236,4 +369,13 @@ public func nagramRegexFiltersSignal() -> Signal<Int32, NoError> {
         }
     }
     return initial |> then(changes)
+}
+
+/// 对话自己的主题或壁纸（用法：`signal |> nagramIgnoringChatThemesAndWallpapers`）。
+/// 「忽略对话自定义主题和壁纸」打开时一律给 nil，界面改用全局主题和壁纸；切换开关即时生效。
+public func nagramIgnoringChatThemesAndWallpapers<T>(_ signal: Signal<T?, NoError>) -> Signal<T?, NoError> {
+    return combineLatest(signal, nagramBoolSignal("nagram.ignoreChatThemesAndWallpapers", defaultValue: false))
+    |> map { value, ignoreChatThemesAndWallpapers -> T? in
+        return ignoreChatThemesAndWallpapers ? nil : value
+    }
 }

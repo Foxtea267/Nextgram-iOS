@@ -16,6 +16,8 @@ swift_library(
         "//submodules/AvatarNode:AvatarNode",
         "//submodules/PhotoResources:PhotoResources",
         "//submodules/WallpaperBackgroundNode:WallpaperBackgroundNode",
+        "//submodules/ContextUI",
+        "//submodules/TelegramStringFormatting",
         "//submodules/SSignalKit/SwiftSignalKit:SwiftSignalKit",
         "//submodules/TelegramPresentationData:TelegramPresentationData",
         "//submodules/ItemListUI:ItemListUI",
@@ -28,10 +30,14 @@ swift_library(
         "//submodules/TextFormat:TextFormat",
         "//submodules/TelegramUIPreferences:TelegramUIPreferences",
         "//submodules/UndoUI:UndoUI",
+        "//submodules/TooltipUI",
         "//Nagram/Settings:NagramSettings",
         "//Nagram/Typography:NextgramTypography",
         "//Nagram/Plugins:NagramPlugins",
         "//Nagram/MessageHistory:NagramMessageHistory",
+        "//submodules/TelegramUI/Components/Settings/SettingsModel",
+        "//submodules/TelegramUI/Components/PeerInfo/ProfileModel",
+        "//Nagram/SensitiveMedia:NagramSensitiveMedia",
         "//Nagram/SessionBackupUI:NagramSessionBackupUI",
         "//Nagram/LinkMetadata:NagramLinkMetadata",
         "//Nagram/Strings:NagramStrings",
@@ -44,6 +50,8 @@ swift_library(
         "//submodules/ComponentFlow",
         "//submodules/TelegramUI/Components/EdgeEffect",
         "//submodules/TelegramUI/Components/FaceScanScreen",
+        "//submodules/TelegramUI/Components/News/NewsFeedSupport",
+        "//submodules/TelegramUI/Components/AdminUserActionsSheet",
         "//submodules/TelegramUI/Components/SliderComponent",
         "//submodules/TelegramUI/Components/TabBarComponent",
     ],
@@ -51,3 +59,6 @@ swift_library(
         "//visibility:public",
     ],
 )
+
+# Exercise the profile shortcut mapping with ProfileModel's permission and membership fixtures.
+exports_files(["NagramGroupProfileShortcuts.swift"], visibility = ["//submodules/TelegramUI/Components/PeerInfo/ProfileModel:__pkg__"])

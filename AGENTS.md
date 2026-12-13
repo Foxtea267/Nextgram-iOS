@@ -23,7 +23,7 @@ Important directories:
 - `Telegram/` — main app target, app extensions, app plist fragments, icons, and app-level Bazel rules.
 - `submodules/` — upstream Telegram libraries. Modify only when a feature must integrate with upstream code, and mark the edit.
 - `third-party/` — vendored dependencies. Avoid style-only or opportunistic changes here.
-- `Tests/` — Bazel test/demo targets; `Tests/AllTests/BUILD` currently includes `//submodules/TgVoipWebrtc:TgCallsTests`.
+- `Tests/` — Bazel tests and demos. The compatibility suite `//Tests/AllTests` includes `//Tests/NagramSessionMigrationTests`.
 - `Telegram/Tests/Sources/` — XCUITest sources for the generated Xcode project.
 - `docs/` — build notes, UI testing notes, and the Postbox-to-TelegramEngine migration log.
 
@@ -50,9 +50,9 @@ For any request to build for or install on a physical iPhone, follow this order 
 1. Read `docs/build.md` sections “签名模式选择”, “真机构建强制预检”, “在 workspace / worktree 构建真机包”, and the matching signing-mode section.
 2. Check the connected device, Apple Development identity, main-app and all 6 extension profiles, `build-input/local-configuration.json`, `build-input/codesigning-development/`, Bazel rule/submodule directories, and signing flags in `local.bazelrc`.
 3. If the app and all 6 extension profiles are available, use full signing. Never set `disableExtensions` or `disableProvisioningProfiles`.
-4. Missing gitignored `build-input` files in an isolated jj workspace do **not** imply free-signing mode. Restore them from the operator-approved private source first; do not inspect another workspace without explicit permission.
+4. Missing gitignored `build-input` files in an isolated workspace or worktree do **not** imply free-signing mode. Restore them from the operator-approved private source first; do not inspect another workspace without explicit permission.
 5. Use free Apple ID signing only when complete profiles are genuinely unavailable and the user requested that mode. It may disable extensions, but never provisioning profiles.
-6. Empty Bazel rule/submodule directories are dependency failures, not signing failures. Do not change signing mode to work around them. If recovery requires a `git` command, request explicit authorization for that exact command under the jj-only policy.
+6. Empty Bazel rule/submodule directories are dependency failures, not signing failures. Do not change signing mode to work around them.
 7. Do not claim a device build succeeded until the IPA is produced, installed with `devicectl`, and the install result is verified.
 
 ### Build
@@ -108,7 +108,7 @@ xcrun devicectl device install app --device <UDID> /tmp/tg-device/Payload/Telegr
 
 ### Test
 
-Bazel test wrapper (`debug_sim_arm64`, target `Tests/AllTests`):
+The Bazel test wrapper defaults to `--suite all`, which discovers iOS simulator and macOS host tests under `//...`. Use `--suite sync` for state-sync coverage or repeat `--target` to select individual targets.
 
 ```sh
 python3 build-system/Make/Make.py --overrideXcodeVersion \
@@ -144,12 +144,6 @@ python3 build-system/Make/Make.py clean
 There is no development server. Build the app, then run it in a simulator or install it on a device.
 
 ### Other scripts
-
-List shell scripts before using one:
-
-```sh
-find . -path './.jj' -prune -o -type f -name '*.sh' -print | sort
-```
 
 Prefer `build-system/Make/Make.py` for app build/test/clean. Use `build-system/generate-xcode-project.sh`, `build-system/verify.sh`, `Telegram/*Icon*.sh`, and `third-party/*/build-*-bazel.sh` only when the task specifically calls for them.
 
@@ -200,7 +194,7 @@ FetchResourceError  → EngineFetchResourceError
 - Do not use `disableProvisioningProfiles` for device builds.
 - Do not disable extensions when full/formal provisioning profiles are present.
 - Do not mix functional changes with whitespace cleanup.
-- Do not treat stale-submodule errors (`tgcalls` missing files, WebRTC/FFmpeg API mismatches) as app code failures; verify submodule state first. The upstream README uses Git commands for this, so ask for explicit authorization before running them in a jj-only agent workspace.
+- Do not treat stale-submodule errors (`tgcalls` missing files, WebRTC/FFmpeg API mismatches) as app code failures; verify submodule state first.
 - Do not add production-data UI tests. XCUITests must launch with `--ui-test` so they use isolated data and Telegram test servers.
 
 ## Code Style
@@ -213,20 +207,10 @@ FetchResourceError  → EngineFetchResourceError
 
 ## Commit and Pull Request Guidelines
 
-Use `jj` in this workspace. The upstream `.github/CONTRIBUTING.md` is Git-oriented human guidance; AI agents should not run Git commands unless the user explicitly authorizes a concrete command in the current turn.
-
-Before editing:
-
-```sh
-jj st
-jj log -r @ -n 1 --no-graph
-```
-
 Before committing:
 
 - Re-read the request and confirm the change scope did not drift.
 - Run the narrowest useful validation, then a full app build when the touched area can affect compilation or runtime behavior.
-- For docs-only changes, at minimum inspect the Markdown and run `jj diff --git`.
 - Do not modify tests to fit a broken implementation.
 
 Write commit messages, push summaries, and GitHub Release notes in English. Use `type: summary`, especially `feat:`, `fix:`, `chore:`, and `docs:`. Prefer one focused change per commit:
@@ -360,3 +344,40 @@ crop and raise `--tile-width` until the motion being judged is visible.
 Report findings with their evidence, by frame: "#23–#31 (t=0.512–0.645): the list stays at rest while the buttons
 overshoot 9 pt" names something another agent or the user can open and check. A claim about an animation without frame
 references has not been verified.
+
+## Animated text: anchor it, never animate its size
+
+A text view draws its contents once, at its size. Animating its bounds (`transition.setFrame` or `setBounds` under an
+animated transition, or being a child of `VStack` / `HStack`) scales those contents from the old size to the new one.
+A text that changes in an animated update ("32,6 MB" → "0 B / 32,6 MB") is then drawn squeezed or stretched for the
+animation's first frames: the new text in the old width, widening as the bounds animate. Give the size at once and
+animate only the position, about the corner the text is pinned to:
+
+```swift
+if view.superview == nil {
+    view.layer.anchorPoint = CGPoint()  // the corner the text is pinned to: here its top-left
+    self.addSubview(view)
+    view.bounds = CGRect(origin: CGPoint(), size: frame.size)
+    view.layer.position = frame.origin  // the first placement is not animated either
+} else {
+    view.bounds = CGRect(origin: CGPoint(), size: frame.size)  // at once, never animated
+    transition.setPosition(view: view, position: frame.origin)  // only the layout's real movement animates
+}
+```
+
+- **Anchor at the edge the text is aligned to**, and position by that point:
+  - left-aligned text: `(0, 0)` at `frame.origin`;
+  - right-aligned text (an amount at a row's end): `(1, 0)` at `(frame.maxX, frame.minY)`;
+  - centred text: `(0.5, 0.5)` at the frame's centre.
+
+  The new size then grows away from the pinned edge at once.
+- **In a `CombinedComponent` body, `.anchorPoint(_:)` on a child does this.** Given an anchor point,
+  `ComponentTransition.Update.default` (`ComponentFlow/Source/Base/ChildComponentTransitions.swift`) sets the bounds at
+  once and animates the position, which `.position(_:)` must then give as the anchor's point.
+  - **`VStack` and `HStack` set no anchor point**, so they animate their children's bounds. Don't put a text whose
+    size changes in animated updates into one: lay it out yourself.
+  - Examples: `ListSwitchItemComponent`, `LinkListItemComponent`, `SpeechToTextLanguageTitleComponent`.
+- **A text that should change smoothly** (one value turning into another) crossfades two views: never scale one.
+- **Verify from the frames** (above). Crop to the text and raise `--tile-width` until its glyphs are readable. The
+  defect is the first frames after the change: the text is narrower or wider than at rest, its letters squeezed or
+  spread.

@@ -15,9 +15,6 @@ import PhoneNumberFormat
 import TelegramStringFormatting
 import EmojiStatusComponent
 import GlassBackgroundComponent
-// MARK: NEXTGRAM
-import NagramSettings
-import NagramSettingsSignal
 import NewsFeedSupport
 
 /// The pill's labels as an expansion borrows them: frames in the content container's coordinates, and the colours they
@@ -158,9 +155,6 @@ public final class ChatNavigationBarTitleView: UIView, NavigationBarGlassPillTit
     private var contentData: ContentData?
     private var activities: ChatTitleComponent.Activities?
     private var networkState: AccountNetworkState?
-    // MARK: NEXTGRAM
-    private let chatAliasDisposable = MetaDisposable()
-    private var chatAliasAccountId: Int64?
     
     private var ignoreParentTransitionRequests: Bool = false
     public var requestUpdate: ((ContainedViewLayoutTransition) -> Void)?
@@ -177,10 +171,6 @@ public final class ChatNavigationBarTitleView: UIView, NavigationBarGlassPillTit
     
     required public init?(coder: NSCoder) {
         fatalError("init(coder:) has not been implemented")
-    }
-
-    deinit {
-        self.chatAliasDisposable.dispose() // MARK: NEXTGRAM
     }
     
     public func animateLayoutTransition() {
@@ -260,15 +250,6 @@ public final class ChatNavigationBarTitleView: UIView, NavigationBarGlassPillTit
         )
         let isUpdated = self.contentData != contentData
         self.contentData = contentData
-        // MARK: NEXTGRAM — Update the visible title after a local alias edit.
-        let accountId = context.account.peerId.toInt64()
-        if self.chatAliasAccountId != accountId {
-            self.chatAliasAccountId = accountId
-            self.chatAliasDisposable.set((nextgramChatAliasesSignal(accountPeerId: accountId)
-            |> deliverOnMainQueue).start(next: { [weak self] _ in
-                self?.update(transition: .immediate)
-            }))
-        }
         self.update(transition: transition)
         self.ignoreParentTransitionRequests = false
         
@@ -386,7 +367,6 @@ public final class ChatTitleComponent: Component {
     public let nameDisplayOrder: PresentationPersonNameOrder
     public let displayBackground: Bool
     public let content: ChatTitleContent
-    private let localChatAlias: String? // MARK: NEXTGRAM
     /// Bubble mode off: a title that is only a label (how many messages are selected, forward options…) is not a
     /// button, so it stands without the glass a tappable title has.
     public let labelsWithoutGlass: Bool
@@ -421,12 +401,6 @@ public final class ChatTitleComponent: Component {
         self.nameDisplayOrder = nameDisplayOrder
         self.displayBackground = displayBackground
         self.content = content
-        // MARK: NEXTGRAM
-        if case let .peer(data, _, _, _, _, _, _, _, _) = content {
-            self.localChatAlias = NextgramChatAliases.name(accountPeerId: context.account.peerId.toInt64(), peerId: data.peerId.toInt64())
-        } else {
-            self.localChatAlias = nil
-        }
         self.labelsWithoutGlass = labelsWithoutGlass
         self.leadingIcon = leadingIcon
         self.activities = activities
@@ -460,7 +434,7 @@ public final class ChatTitleComponent: Component {
         if lhs.labelsWithoutGlass != rhs.labelsWithoutGlass {
             return false
         }
-        if lhs.content != rhs.content || lhs.localChatAlias != rhs.localChatAlias { // MARK: NEXTGRAM
+        if lhs.content != rhs.content {
             return false
         }
         if lhs.leadingIcon != rhs.leadingIcon {
@@ -624,9 +598,10 @@ public final class ChatTitleComponent: Component {
         private var component: ChatTitleComponent?
         private weak var state: EmptyComponentState?
         
-        /// An agent bot's chat shows its model under the title, and follows the composer's model chip.
-        private var agentSelectionPeerId: EnginePeer.Id?
-        private let agentSelectionDisposable = MetaDisposable()
+        /// An agent bot's chat shows the agent's model under the title, and follows it when it changes.
+        private var isObservingAgentSettings = false
+        private var agentModelName: String?
+        private let agentSettingsDisposable = MetaDisposable()
         
         override init(frame: CGRect) {
             self.contentContainer = UIView()
@@ -657,23 +632,27 @@ public final class ChatTitleComponent: Component {
         }
         
         deinit {
-            self.agentSelectionDisposable.dispose()
+            self.agentSettingsDisposable.dispose()
         }
         
-        private func observeAgentSelection(peerId: EnginePeer.Id) {
-            if self.agentSelectionPeerId == peerId {
+        private func observeAgentSettings(context: AccountContext) {
+            // While the agent API is parked (`agentApiIsAvailable` false) the title keeps a bot's usual status, not a
+            // model name cached before.
+            if self.isObservingAgentSettings || !agentApiIsAvailable {
                 return
             }
-            self.agentSelectionPeerId = peerId
-            // The signal delivers the current value at once, inside the update that subscribes; skip it.
-            var isFirst = true
-            self.agentSelectionDisposable.set((AgentChatPlaceholderOptions.shared.selectionSignal(peerId: peerId)
-            |> deliverOnMainQueue).startStrict(next: { [weak self] _ in
-                if isFirst {
-                    isFirst = false
+            self.isObservingAgentSettings = true
+            self.agentSettingsDisposable.set((context.engine.agent.cachedSettings()
+            |> map { settings -> String? in
+                return settings?.modelName ?? settings?.model
+            }
+            |> distinctUntilChanged
+            |> deliverOnMainQueue).startStrict(next: { [weak self] modelName in
+                guard let self, self.agentModelName != modelName else {
                     return
                 }
-                self?.state?.updated(transition: .spring(duration: 0.4))
+                self.agentModelName = modelName
+                self.state?.updated(transition: .spring(duration: 0.4))
             }))
         }
         
@@ -774,7 +753,7 @@ public final class ChatTitleComponent: Component {
                                 titleSegments = [AnimatedTextComponent.Item(
                                     id: AnyHashable(0),
                                     isUnbreakable: true,
-                                    content: .text(component.localChatAlias ?? EnginePeer(peer).displayTitle(strings: component.strings, displayOrder: component.nameDisplayOrder)) // MARK: NEXTGRAM
+                                    content: .text(peerView.nagramPeerRemark ?? EnginePeer(peer).displayTitle(strings: component.strings, displayOrder: component.nameDisplayOrder)) // MARK: NAGRAM
                                 )]
                             }
                         }
@@ -782,7 +761,9 @@ public final class ChatTitleComponent: Component {
                         let isTopicTitle = customTitle != nil && hidePeerStatus
                         if peer.id != component.context.account.peerId, !isTopicTitle {
                             let premiumConfiguration = PremiumConfiguration.with(appConfiguration: component.context.currentAppConfiguration.with({ $0 }))
-                            if peer.isFake {
+                            if let cachedData = peerView.cachedData as? CachedUserData, let peerStatusSettings = cachedData.peerStatusSettings, peerStatusSettings.contains(.spam) {
+                                titleCredibilityIcon = .spam
+                            } else if peer.isFake {
                                 titleCredibilityIcon = .fake
                             } else if peer.isScam {
                                 titleCredibilityIcon = .scam
@@ -842,7 +823,7 @@ public final class ChatTitleComponent: Component {
                                     participation = .kicked
                                 }
                             }
-                            let featureEnabled = isNewsFeedEnabled(appConfiguration: component.context.currentAppConfiguration.with { $0 })
+                            let featureEnabled = isNewsFeedEnabled(appConfiguration: component.context.currentAppConfiguration.with { $0 }, isPremium: component.context.isPremium)
                             if newsChatTitleShowsMuteIcon(isBroadcast: isBroadcast, participation: participation, isMuted: isMutedNow, isVerified: titleCredibilityIcon == .verified, featureEnabled: featureEnabled) {
                                 titleRightIcon = .mute
                             }
@@ -1105,8 +1086,9 @@ public final class ChatTitleComponent: Component {
                                     let string = NSAttributedString(string: statusText, font: subtitleFont, textColor: component.theme.chat.inputPanel.inputControlColor)
                                     state = .info(string, .generic)
                                 } else if let _ = user.botInfo, isAgentBotPeer(appConfiguration: component.context.currentAppConfiguration.with({ $0 }), peerId: user.id) {
-                                    self.observeAgentSelection(peerId: user.id)
-                                    let statusText = AgentChatPlaceholderOptions.shared.selection(peerId: user.id).model.fullTitle
+                                    self.observeAgentSettings(context: component.context)
+                                    // Until the agent's settings are known, a bot's usual status.
+                                    let statusText = self.agentModelName ?? component.strings.Bot_GenericBotStatus
                                     let string = NSAttributedString(string: statusText, font: subtitleFont, textColor: component.theme.chat.inputPanel.inputControlColor)
                                     state = .info(string, .generic)
                                 } else if let _ = user.botInfo {
@@ -1163,7 +1145,7 @@ public final class ChatTitleComponent: Component {
                                 }
                             } else if let channel = peer as? TelegramChannel {
                                 if channel.isForumOrMonoForum, customTitle != nil {
-                                    let string = NSAttributedString(string: EnginePeer(peer).displayTitle(strings: component.strings, displayOrder: component.nameDisplayOrder), font: subtitleFont, textColor: component.theme.chat.inputPanel.inputControlColor)
+                                    let string = NSAttributedString(string: peerView.nagramPeerRemark ?? EnginePeer(peer).displayTitle(strings: component.strings, displayOrder: component.nameDisplayOrder), font: subtitleFont, textColor: component.theme.chat.inputPanel.inputControlColor) // MARK: NAGRAM
                                     state = .info(string, .generic)
                                 } else if let cachedChannelData = peerView.cachedData as? CachedChannelData, let memberCount = onlineMemberCount.total ?? cachedChannelData.participantsSummary.memberCount {
                                     if memberCount == 0 {
@@ -1335,6 +1317,8 @@ public final class ChatTitleComponent: Component {
                     return .text(color: component.theme.chat.message.incoming.scamColor, string: component.strings.Message_FakeAccount.uppercased())
                 case .scam:
                     return .text(color: component.theme.chat.message.incoming.scamColor, string: component.strings.Message_ScamAccount.uppercased())
+                case .spam:
+                    return .text(color: component.theme.chat.message.incoming.scamColor, string: component.strings.Chat_SpamBadge.uppercased())
                 case let .emojiStatus(emojiStatus):
                     return .animation(content: .customEmoji(fileId: emojiStatus.fileId), size: CGSize(width: 32.0, height: 32.0), placeholderColor: component.theme.list.mediaPlaceholderColor, themeColor: component.theme.list.itemAccentColor, loopMode: .count(2))
                 }

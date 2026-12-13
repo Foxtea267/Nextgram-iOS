@@ -366,9 +366,7 @@ public class ChatMessageMediaBubbleContentNode: ChatMessageBubbleContentNode {
                 } else if let attribute = attribute as? ViewCountMessageAttribute {
                     viewCount = attribute.count
                 } else if let attribute = attribute as? ReplyThreadMessageAttribute, case .peer = item.chatLocation {
-                    if let channel = item.message.peers[item.message.id.peerId] as? TelegramChannel, case .group = channel.info {
-                        dateReplies = Int(attribute.count)
-                    }
+                    dateReplies = chatMessageDateReplyCount(message: item.message, attribute: attribute)
                 } else if let attribute = attribute as? PaidStarsMessageAttribute, item.message.id.peerId.namespace == Namespaces.Peer.CloudChannel {
                     starsCount = attribute.stars.value
                 }
@@ -579,7 +577,7 @@ public class ChatMessageMediaBubbleContentNode: ChatMessageBubbleContentNode {
     }
     
     override public func tapActionAtPoint(_ point: CGPoint, gesture: TapLongTapOrDoubleTapGesture, isEstimating: Bool) -> ChatMessageBubbleContentTapAction {
-        if self.interactiveImageNode.ignoreTapActionAtPoint(point) {
+        if self.interactiveImageNode.ignoreTapActionAtPoint(self.view.convert(point, to: self.interactiveImageNode.view)) { // MARK: NAGRAM
             return ChatMessageBubbleContentTapAction(content: .ignore)
         }
         return ChatMessageBubbleContentTapAction(content: .none)

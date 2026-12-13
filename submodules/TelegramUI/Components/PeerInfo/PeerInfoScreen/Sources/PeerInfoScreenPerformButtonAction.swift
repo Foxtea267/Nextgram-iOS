@@ -16,7 +16,8 @@ import WalletContext
 import WalletSendScreen
 import NagramSettingsUI // MARK: NAGRAM
 import NagramSettings // MARK: NEXTGRAM
-import NagramStrings // MARK: NEXTGRAM
+import NagramStrings // MARK: NAGRAM
+import PeerInfoData
 
 extension PeerInfoScreenNode {
     func performButtonAction(key: PeerInfoHeaderButtonKey, buttonNode: PeerInfoHeaderButtonNode?, gesture: ContextGesture?) {
@@ -398,8 +399,8 @@ extension PeerInfoScreenNode {
                     return .single(items)
                 }
                 
-                let allHeaderButtons = Set(peerInfoHeaderButtons(peer: peer, cachedData: data.cachedData, isOpenedFromChat: strongSelf.isOpenedFromChat, isExpanded: false, videoCallsEnabled: strongSelf.videoCallsEnabled, isSecretChat: strongSelf.peerId.namespace == Namespaces.Peer.SecretChat, isContact: strongSelf.data?.isContact ?? false, threadInfo: data.threadData?.info))
-                let headerButtons = Set(peerInfoHeaderButtons(peer: peer, cachedData: data.cachedData, isOpenedFromChat: strongSelf.isOpenedFromChat, isExpanded: true, videoCallsEnabled: strongSelf.videoCallsEnabled, isSecretChat: strongSelf.peerId.namespace == Namespaces.Peer.SecretChat, isContact: strongSelf.data?.isContact ?? false, threadInfo: strongSelf.data?.threadData?.info))
+                let allHeaderButtons = Set(peerInfoHeaderButtons(peer: peer, cachedData: data.cachedData, isOpenedFromChat: strongSelf.headerIsInUserChat, isExpanded: false, videoCallsEnabled: strongSelf.videoCallsEnabled, isSecretChat: strongSelf.peerId.namespace == Namespaces.Peer.SecretChat, isContact: strongSelf.data?.isContact ?? false, threadInfo: data.threadData?.info))
+                let headerButtons = Set(peerInfoHeaderButtons(peer: peer, cachedData: data.cachedData, isOpenedFromChat: strongSelf.headerIsInUserChat, isExpanded: true, videoCallsEnabled: strongSelf.videoCallsEnabled, isSecretChat: strongSelf.peerId.namespace == Namespaces.Peer.SecretChat, isContact: strongSelf.data?.isContact ?? false, threadInfo: strongSelf.data?.threadData?.info))
                 
                 let filteredButtons = allHeaderButtons.subtracting(headerButtons)
                 
@@ -452,15 +453,15 @@ extension PeerInfoScreenNode {
                         })
                     })))
                 }
-                // MARK: NEXTGRAM — Group and channel aliases are local to the active account.
-                if canChooseFolder, data.threadData == nil {
-                    let title = nextgramChatAliasEditorTitle(language: presentationData.strings.baseLanguageCode)
+
+                // MARK: NAGRAM
+                if let openEditor = strongSelf.headerNode.openPeerRemarkEditor {
+                    let title = ngI18n(strongSelf.headerNode.peerRemark == nil ? "Nagram.PeerRemark.Set" : "Nagram.PeerRemark.Edit", presentationData.strings.baseLanguageCode)
                     items.append(.action(ContextMenuActionItem(text: title, icon: { theme in
-                        generateTintedImage(image: UIImage(systemName: "pencil"), color: theme.contextMenu.primaryColor)
-                    }, action: { [weak self] _, dismiss in
-                        dismiss(.dismissWithoutContent)
-                        guard let self else { return }
-                        nextgramPresentChatAliasEditor(context: self.context, peer: chatPeer)
+                        generateTintedImage(image: UIImage(bundleImageName: "Chat/Context Menu/Edit"), color: theme.contextMenu.primaryColor)
+                    }, action: { _, completion in
+                        completion(.dismissWithoutContent)
+                        openEditor()
                     })))
                 }
                 

@@ -190,6 +190,8 @@ private final class TokenNode: ASDisplayNode {
         self.isCollapsed = isCollapsed
         
         if theme !== self.theme || isSelected != wasSelected {
+            self.theme = theme
+
             let backgroundColor: UIColor
             if isSelected {
                 backgroundColor = self.theme.accent
@@ -281,7 +283,8 @@ private final class TokenNode: ASDisplayNode {
         }
 
         let iconSize = self.token.icon?.size ?? CGSize()
-        let titleSize = self.titleNode.measure(CGSize(width: constrainedSize.width - 6.0, height: constrainedSize.height))
+        // MARK: NAGRAM — 负宽度会触发 ASSizeRangeMake 断言。
+        let titleSize = self.titleNode.measure(CGSize(width: max(0.0, constrainedSize.width - 6.0), height: constrainedSize.height))
         var width = titleSize.width + 6.0
         if !iconSize.width.isZero {
             width += iconSize.width + 7.0
@@ -372,7 +375,17 @@ private class SearchBarTextField: UITextField, UIScrollViewDelegate {
     var theme: SearchBarNodeTheme
     let style: SearchBarStyle
     
+    // MARK: NAGRAM — 记录上次布局 token 时的宽度；宽度变化后由 layoutSubviews 重新布局。
+    private var tokensLayoutWidth: CGFloat?
+
     fileprivate func layoutTokens(transition: ContainedViewLayoutTransition = .immediate) {
+        // MARK: NAGRAM — 搜索栏尚未布局（宽度为 0）时直接以 .member 进入搜索会设置 token，
+        // 此时按负宽度测量 TokenNode 会触发 ASSizeRangeMake 断言崩溃；推迟到 layoutSubviews 拿到宽度后再布局。
+        if !self.tokens.isEmpty && self.bounds.width.isZero {
+            self.tokensLayoutWidth = nil
+            return
+        }
+        self.tokensLayoutWidth = self.bounds.width
         var hasSelected = false
         for i in 0 ..< self.tokens.count {
             let token = self.tokens[i]
@@ -432,7 +445,8 @@ private class SearchBarTextField: UITextField, UIScrollViewDelegate {
                 self.tokenContainerNode.addSubnode(tokenNode)
             }
             
-            let constrainedSize = CGSize(width: self.bounds.size.width - 90.0, height: self.bounds.size.height)
+            // MARK: NAGRAM — 窄宽度下不传负宽度给 TokenNode。
+            let constrainedSize = CGSize(width: max(0.0, self.bounds.size.width - 90.0), height: self.bounds.size.height)
             let nodeSize = tokenNode.updateLayout(constrainedSize: constrainedSize, transition: tokenNodeTransition)
             tokenSizes.append((token.id, nodeSize, tokenNode, wasAdded))
             totalRawTabSize += nodeSize.width
@@ -457,7 +471,7 @@ private class SearchBarTextField: UITextField, UIScrollViewDelegate {
         longTitlesWidth += resolvedSideInset
         
         if !tokenSizes.isEmpty {
-            leftOffset -= 8.0
+            leftOffset += SearchBarTokenFieldLayout.firstTokenX
         }
         
         let verticalOffset: CGFloat = 0.0
@@ -503,10 +517,10 @@ private class SearchBarTextField: UITextField, UIScrollViewDelegate {
             if leftOffset.isZero {
                 scrollView.contentOffset = CGPoint()
             } else if self.tokensWidth != previousTokensWidth {
-                scrollView.contentOffset = CGPoint(x: -leftOffset, y: 0.0)
+                scrollView.contentOffset = CGPoint(x: SearchBarTokenFieldLayout.restingContentOffsetX(contentInsetLeft: leftOffset), y: 0.0)
             }
-            self.updateTokenContainerPosition(transition: transition)
         }
+        self.updateTokenContainerPosition(transition: transition)
     }
     
     fileprivate var tokensWidth: CGFloat = 0.0
@@ -615,7 +629,11 @@ private class SearchBarTextField: UITextField, UIScrollViewDelegate {
     
     private func updateTokenContainerPosition(transition: ContainedViewLayoutTransition = .immediate) {
         if let scrollView = self.scrollView {
-            transition.updateFrame(node: self.tokenContainerNode, frame: CGRect(origin: CGPoint(x: -scrollView.contentOffset.x - scrollView.contentInset.left, y: 0.0), size: self.tokenContainerNode.frame.size))
+            transition.updateFrame(node: self.tokenContainerNode, frame: CGRect(origin: CGPoint(x: SearchBarTokenFieldLayout.tokenContainerX(contentOffsetX: scrollView.contentOffset.x, contentInsetLeft: scrollView.contentInset.left), y: 0.0), size: self.tokenContainerNode.frame.size))
+        } else if !self.tokens.isEmpty {
+            // Not editing (a search opened without the keyboard): no field editor scrolls the tokens back by the
+            // 8pt they start left of the container, so the first one was clipped by the field's edge.
+            transition.updateFrame(node: self.tokenContainerNode, frame: CGRect(origin: CGPoint(x: SearchBarTokenFieldLayout.notEditingTokenContainerX, y: 0.0), size: self.tokenContainerNode.frame.size))
         }
     }
         
@@ -651,7 +669,7 @@ private class SearchBarTextField: UITextField, UIScrollViewDelegate {
             rect.size.width -= prefixOffset
         }
         if !self.tokensWidth.isZero && self.scrollView?.superview == nil {
-            var offset = self.tokensWidth
+            var offset = SearchBarTokenFieldLayout.notEditingTextOffset(tokensWidth: self.tokensWidth)
             if let scrollView = self.scrollView {
                 offset = scrollView.contentOffset.x * -1.0
             }
@@ -674,6 +692,11 @@ private class SearchBarTextField: UITextField, UIScrollViewDelegate {
         
         if bounds.size.width.isZero {
             return
+        }
+        
+        // MARK: NAGRAM — 补做因宽度为 0 推迟、或宽度变化后过期的 token 布局。
+        if !self.tokens.isEmpty && self.tokensLayoutWidth != bounds.width {
+            self.layoutTokens()
         }
         
         var textOffset: CGFloat = 1.0
@@ -726,8 +749,8 @@ private class SearchBarTextField: UITextField, UIScrollViewDelegate {
             super.deleteBackward()
             
             if let scrollView = self.scrollView {
-                if scrollView.contentSize.width <= scrollView.frame.width && scrollView.contentOffset.x > -scrollView.contentInset.left {
-                    scrollView.contentOffset = CGPoint(x: max(scrollView.contentOffset.x - 5.0, -scrollView.contentInset.left), y: 0.0)
+                if scrollView.contentSize.width <= scrollView.frame.width, let contentOffsetX = SearchBarTokenFieldLayout.contentOffsetXAfterDeletion(contentOffsetX: scrollView.contentOffset.x, contentInsetLeft: scrollView.contentInset.left) {
+                    scrollView.contentOffset = CGPoint(x: contentOffsetX, y: 0.0)
                     self.updateTokenContainerPosition()
                 }
             }
@@ -913,6 +936,9 @@ public class SearchBarNode: ASDisplayNode, UITextFieldDelegate {
     private let cancelButton: HighlightableButtonNode
     
     private var takenSearchPlaceholderContentView: SearchBarPlaceholderContentView?
+    /// When the field's move in from its placeholder (`animateIn`) ends: a relayout before then follows that motion,
+    /// rather than snap the placeholder's text to its place while its icon is still on the way.
+    private var animateInEndTimestamp: Double?
     
     public var placeholderString: NSAttributedString? {
         get {
@@ -928,10 +954,24 @@ public class SearchBarNode: ASDisplayNode, UITextFieldDelegate {
         get {
             return self.textField.tokens
         } set {
+            let previous = self.textField.tokens
+            if previous.count == newValue.count && zip(previous, newValue).allSatisfy({ $0.id == $1.id && $0.title == $1.title && $0.permanent == $1.permanent && $0.peer?.0.id == $1.peer?.0.id }) {
+                // The same tokens again (a search re-applies its options): nothing moves.
+                return
+            }
             self.textField.tokens = newValue
             self.updateIsEmpty(animated: true)
             if let (boundingSize, leftInset, rightInset) = self.validLayout {
-                self.updateLayout(boundingSize: boundingSize, leftInset: leftInset, rightInset: rightInset, transition: .immediate)
+                var transition: ContainedViewLayoutTransition = .immediate
+                if let animateInEndTimestamp = self.animateInEndTimestamp {
+                    let remaining = animateInEndTimestamp - CACurrentMediaTime()
+                    if remaining > 0.0 {
+                        transition = .animated(duration: remaining, curve: .spring)
+                    } else {
+                        self.animateInEndTimestamp = nil
+                    }
+                }
+                self.updateLayout(boundingSize: boundingSize, leftInset: leftInset, rightInset: rightInset, transition: transition)
             }
         }
     }
@@ -1143,6 +1183,19 @@ public class SearchBarNode: ASDisplayNode, UITextFieldDelegate {
             self.iconNode.image = icon
             self.textField.keyboardAppearance = theme.keyboard.keyboardAppearance
             self.textField.tintColor = theme.accent
+            self.textField.theme = theme
+            self.textField.layoutTokens()
+            
+            // Callers build the placeholder once, in the theme's placeholder colour.
+            if let previousTheme = self.theme, let placeholderString = self.placeholderString {
+                let updatedPlaceholderString = NSMutableAttributedString(attributedString: placeholderString)
+                updatedPlaceholderString.enumerateAttribute(.foregroundColor, in: NSRange(location: 0, length: updatedPlaceholderString.length)) { value, range, _ in
+                    if let color = value as? UIColor, color.isEqual(previousTheme.placeholder) {
+                        updatedPlaceholderString.addAttribute(.foregroundColor, value: theme.placeholder, range: range)
+                    }
+                }
+                self.placeholderString = updatedPlaceholderString
+            }
             
             if let activityIndicator = self.activityIndicator {
                 activityIndicator.type = .custom(theme.inputIcon, 13.0, 1.0, false)
@@ -1305,6 +1358,7 @@ public class SearchBarNode: ASDisplayNode, UITextFieldDelegate {
         let sourceFrame = node.view.convert(node.bounds, to: self.view)
         let targetFrame = CGRect(origin: CGPoint(x: leftInset + 16.0, y: 0.0), size: CGSize(width: max(0.0, boundingSize.width - 16.0 * 2.0 - leftInset - rightInset), height: 44.0))
         let transition: ContainedViewLayoutTransition = .animated(duration: duration, curve: timingFunction == kCAMediaTimingFunctionSpring ? .spring : .easeInOut)
+        self.animateInEndTimestamp = CACurrentMediaTime() + duration
         takenSearchPlaceholderContentView.frame = sourceFrame
         let backgroundView = node.backgroundView
         let sourceBackgroundFrame = backgroundView.convert(backgroundView.bounds, to: self.view)
@@ -1369,6 +1423,11 @@ public class SearchBarNode: ASDisplayNode, UITextFieldDelegate {
         let cancelButtonFrame = self.cancelButton.frame
         self.cancelButton.layer.animatePosition(from: CGPoint(x: self.bounds.size.width + cancelButtonFrame.size.width / 2.0, y: initialTextBackgroundFrame.midY), to: self.cancelButton.layer.position, duration: duration, timingFunction: timingFunction)
         node.isHidden = true*/
+    }
+    
+    /// The glass close (X) button's icon swapping with the screen button this bar covers (`SearchBarCloseIconSwap`).
+    public func animateCloseIcon(isVisible: Bool) {
+        (self.takenSearchPlaceholderContentView ?? self.inlineSearchPlaceholderContentsView)?.animateCloseIcon(isVisible: isVisible)
     }
     
     public func deactivate(clear: Bool = true) {

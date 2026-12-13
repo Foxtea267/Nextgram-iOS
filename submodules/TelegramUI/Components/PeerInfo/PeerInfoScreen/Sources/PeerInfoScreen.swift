@@ -21,7 +21,6 @@ import TelegramStringFormatting
 import PhoneNumberFormat
 import AppBundle
 import PresentationDataUtils
-import NotificationMuteSettingsUI
 import NotificationSoundSelectionUI
 import OverlayStatusController
 import PhotoResources
@@ -31,6 +30,7 @@ import PeerInfoUI
 import SearchBarNode
 import SearchUI
 import ContextUI
+import AlertComponent
 import OpenInExternalAppUI
 import SafariServices
 import GalleryUI
@@ -125,6 +125,9 @@ import SideColumnLayout
 import NavigationBarNode
 import NavigationExpansionTransition
 import QrStudioScreen
+import PeerInfoData
+import PeerInfoPanes
+import PeerInfoCommon
 
 // MARK: NAGRAM — the expanded avatar is min(width, height - 61) + 60 (98 for other peers) tall, so it only leaves the
 // header's own 61pt below it when width + 98 + 61 <= height. In the landscape iPad detail column (e.g. 807x834) it
@@ -238,10 +241,7 @@ enum PeerInfoMemberAction {
 }
 
 // MARK: NAGRAM
-struct PeerInfoNagramAccountInfoCopyItem {
-    let title: String
-    let value: String
-}
+typealias PeerInfoNagramAccountInfoCopyItem = NagramProfileAccountInfo.CopyItem
 
 enum PeerInfoContextSubject {
     case bio
@@ -345,6 +345,11 @@ final class PeerInfoScreenNode: ViewControllerTracingNode, PeerInfoScreenNodePro
     let switchToMediaTarget: PeerInfoSwitchToMediaTarget?
     let switchToGiftsTarget: PeerInfoSwitchToGiftsTarget?
     let sharedMediaFromForumTopic: (EnginePeer.Id, Int64)?
+    /// Whether a user's header is the one of the chat with the user (Search, no Message): not from a channel's
+    /// direct-messages thread with the user (`peerInfoHeaderIsInUserChat`).
+    var headerIsInUserChat: Bool {
+        return peerInfoHeaderIsInUserChat(isOpenedFromChat: self.isOpenedFromChat, sharedMediaFromForumTopic: self.sharedMediaFromForumTopic)
+    }
     /// The chat the shared-media panes list (see `peerInfoSharedMediaChatLocation`), resolved once
     /// so the gallery, preview, search and "View in Chat" share one location and context holder.
     let sharedMediaChatLocation: (peerId: EnginePeer.Id, chatLocation: ChatLocation, chatLocationContextHolder: Atomic<ChatLocationContextHolder?>)
@@ -489,6 +494,10 @@ final class PeerInfoScreenNode: ViewControllerTracingNode, PeerInfoScreenNodePro
     let addMemberDisposable = MetaDisposable()
     let preloadHistoryDisposable = MetaDisposable()
     let nagramProfileSettingsDisposable = MetaDisposable() // MARK: NAGRAM
+    private var peerRemarkDisposable: Disposable? // MARK: NAGRAM
+    // MARK: NAGRAM — an explicit media, gift or story link can open a hidden tab for this visit.
+    private var profilePaneSettingsByScope: [NagramProfilePaneScope: NagramProfilePaneSettings] = [:]
+    private var temporarilyRevealedPane: PeerInfoPaneKey?
     // MARK: NAGRAM — 设置页联系人 / 通话记录入口随底栏设置、设置页隐藏项刷新
     private var nagramShowCallsTab: Bool = CallListSettings.defaultSettings.showTab
     private var nagramTabEntriesDisposable: Disposable?
@@ -516,6 +525,7 @@ final class PeerInfoScreenNode: ViewControllerTracingNode, PeerInfoScreenNodePro
     
     let cachedFaq = Promise<ResolvedUrl?>(nil)
     var didSetCachedFaq = false
+    var isRefreshingWalletAvailability = false
     
     weak var copyProtectionTooltipController: TooltipController?
     weak var emojiStatusSelectionController: ViewController?
@@ -599,6 +609,7 @@ final class PeerInfoScreenNode: ViewControllerTracingNode, PeerInfoScreenNodePro
         self.chatLocationContextHolder = chatLocationContextHolder
         self.isMediaOnly = context.account.peerId == peerId && !isSettings && !isMyProfile
         self.initialExpandPanes = initialPaneKey != nil
+        self.temporarilyRevealedPane = initialPaneKey // MARK: NAGRAM — resolve its visibility once the profile type is known.
         self.switchToStoryFolder = switchToStoryFolder
         self.switchToMediaTarget = switchToMediaTarget
         self.switchToGiftsTarget = switchToGiftsTarget
@@ -615,7 +626,7 @@ final class PeerInfoScreenNode: ViewControllerTracingNode, PeerInfoScreenNodePro
         if case let .replyThread(message) = chatLocation {
             forumTopicThreadId = message.threadId
         }
-        self.headerNode = PeerInfoHeaderNode(context: context, controller: controller, avatarInitiallyExpanded: avatarInitiallyExpanded, isOpenedFromChat: isOpenedFromChat, isMediaOnly: self.isMediaOnly, isSettings: isSettings, isMyProfile: isMyProfile, forumTopicThreadId: forumTopicThreadId, chatLocation: self.chatLocation)
+        self.headerNode = PeerInfoHeaderNode(context: context, controller: controller, avatarInitiallyExpanded: avatarInitiallyExpanded, isInUserChat: peerInfoHeaderIsInUserChat(isOpenedFromChat: isOpenedFromChat, sharedMediaFromForumTopic: sharedMediaFromForumTopic), isMediaOnly: self.isMediaOnly, isSettings: isSettings, isMyProfile: isMyProfile, forumTopicThreadId: forumTopicThreadId, chatLocation: self.chatLocation)
         
         var switchToGiftCollection: Int64?
         switch switchToGiftsTarget {
@@ -637,9 +648,6 @@ final class PeerInfoScreenNode: ViewControllerTracingNode, PeerInfoScreenNodePro
             },
             openPhone: { [weak self] value, node, gesture, progress in
                 self?.openPhone(value: value, node: node, gesture: gesture, progress: progress)
-            },
-            editingOpenNotificationSettings: { [weak self] in
-                self?.editingOpenNotificationSettings()
             },
             editingOpenSoundSettings: { [weak self] in
                 self?.editingOpenSoundSettings()
@@ -755,8 +763,8 @@ final class PeerInfoScreenNode: ViewControllerTracingNode, PeerInfoScreenNodePro
             openPeerInfoContextMenu: { [weak self] subject, sourceNode, sourceRect in
                 self?.openPeerInfoContextMenu(subject: subject, sourceNode: sourceNode, sourceRect: sourceRect)
             },
-            performBioLinkAction: { [weak self] action, item in
-                self?.performBioLinkAction(action: action, item: item)
+            performBioLinkAction: { [weak self] action, item, sourceNode, sourceRect in
+                self?.performBioLinkAction(action: action, item: item, sourceNode: sourceNode, sourceRect: sourceRect)
             },
             requestLayout: { [weak self] animated in
                 self?.requestLayout(animated: animated)
@@ -916,6 +924,16 @@ final class PeerInfoScreenNode: ViewControllerTracingNode, PeerInfoScreenNodePro
                     return
                 }
                 self.openNagramAccountInfoContextMenu(copyItems: copyItems, node: node, gesture: gesture)
+            }, tapNagramOriginalName: { [weak self] peer in // MARK: NAGRAM
+                guard let self else {
+                    return
+                }
+                self.tapNagramOriginalName(peer: peer)
+            }, openNagramOriginalNameContextMenu: { [weak self] peer, node, gesture in // MARK: NAGRAM
+                guard let self else {
+                    return
+                }
+                self.openNagramOriginalNameContextMenu(peer: peer, node: node, gesture: gesture)
             }, openNagramCommonGroupMessages: { [weak self] in // MARK: NAGRAM
                 guard let self else {
                     return
@@ -1140,7 +1158,7 @@ final class PeerInfoScreenNode: ViewControllerTracingNode, PeerInfoScreenNodePro
                             })
                         })))
                         
-                        if message.isCopyProtected() || isCopyProtected {
+                        if message.isCopyProtected() || isCopyProtected || message.containsSecretMedia {
                             
                         } else if message.id.peerId.namespace != Namespaces.Peer.SecretChat {
                             items.append(.action(ContextMenuActionItem(text: strings.Conversation_ContextMenuForward, icon: { theme in generateTintedImage(image: UIImage(bundleImageName: "Chat/Context Menu/Forward"), color: theme.contextMenu.primaryColor) }, action: { c, f in
@@ -1321,7 +1339,7 @@ final class PeerInfoScreenNode: ViewControllerTracingNode, PeerInfoScreenNodePro
             return nil
         }, presentGlobalOverlayController: { _, _ in }, callPeer: { _, _ in
         }, openConferenceCall: { _ in
-        }, longTap: { [weak self] content, _ in
+        }, longTap: { [weak self] content, params in
             guard let strongSelf = self else {
                 return
             }
@@ -1330,43 +1348,55 @@ final class PeerInfoScreenNode: ViewControllerTracingNode, PeerInfoScreenNodePro
             case let .url(url):
                 let canOpenIn = availableOpenInOptions(context: strongSelf.context, item: .url(url: url)).count > 1
                 let openText = canOpenIn ? strongSelf.presentationData.strings.Conversation_FileOpenIn : strongSelf.presentationData.strings.Conversation_LinkDialogOpen
-                let actionSheet = ActionSheetController(presentationData: strongSelf.presentationData)
-                actionSheet.setItemGroups([ActionSheetItemGroup(items: [
-                    ActionSheetTextItem(title: displayUrlRevealingLoginPart(url) ?? url),
-                    ActionSheetButtonItem(title: openText, color: .accent, action: { [weak actionSheet] in
-                        actionSheet?.dismissAnimated()
-                        if let strongSelf = self {
-                            if canOpenIn {
-                                let actionSheet = OpenInOptionsScreen(context: strongSelf.context, updatedPresentationData: strongSelf.controller?.updatedPresentationData, item: .url(url: url), openUrl: { [weak self] url in
-                                    if let strongSelf = self, let navigationController = strongSelf.controller?.navigationController as? NavigationController {
-                                        strongSelf.context.sharedContext.openExternalUrl(context: strongSelf.context, urlContext: .generic, url: url, forceExternal: true, presentationData: strongSelf.presentationData, navigationController: navigationController, dismissInput: {
-                                        })
-                                    }
-                                })
-                                strongSelf.view.endEditing(true)
-                                strongSelf.controller?.push(actionSheet)
-                            } else {
-                                strongSelf.context.sharedContext.openExternalUrl(context: strongSelf.context, urlContext: .generic, url: url, forceExternal: true, presentationData: strongSelf.presentationData, navigationController: strongSelf.controller?.navigationController as? NavigationController, dismissInput: {})
-                            }
+                
+                var items: [ContextMenuItem] = []
+                items.append(.action(ContextMenuActionItem(text: openText, icon: { theme in
+                    return generateTintedImage(image: UIImage(bundleImageName: "Chat/Context Menu/Browser"), color: theme.contextMenu.primaryColor)
+                }, action: { _, f in
+                    f(.default)
+                    if let strongSelf = self {
+                        if canOpenIn {
+                            let actionSheet = OpenInOptionsScreen(context: strongSelf.context, updatedPresentationData: strongSelf.controller?.updatedPresentationData, item: .url(url: url), openUrl: { [weak self] url in
+                                if let strongSelf = self, let navigationController = strongSelf.controller?.navigationController as? NavigationController {
+                                    strongSelf.context.sharedContext.openExternalUrl(context: strongSelf.context, urlContext: .generic, url: url, forceExternal: true, presentationData: strongSelf.presentationData, navigationController: navigationController, dismissInput: {
+                                    })
+                                }
+                            })
+                            strongSelf.view.endEditing(true)
+                            strongSelf.controller?.push(actionSheet)
+                        } else {
+                            strongSelf.context.sharedContext.openExternalUrl(context: strongSelf.context, urlContext: .generic, url: url, forceExternal: true, presentationData: strongSelf.presentationData, navigationController: strongSelf.controller?.navigationController as? NavigationController, dismissInput: {})
                         }
-                    }),
-                    ActionSheetButtonItem(title: strongSelf.presentationData.strings.ShareMenu_CopyShareLink, color: .accent, action: { [weak actionSheet] in
-                        actionSheet?.dismissAnimated()
-                        UIPasteboard.general.string = url
-                    }),
-                    ActionSheetButtonItem(title: strongSelf.presentationData.strings.Conversation_AddToReadingList, color: .accent, action: { [weak actionSheet] in
-                        actionSheet?.dismissAnimated()
-                        if let link = URL(string: url) {
-                            let _ = try? SSReadingList.default()?.addItem(with: link, title: nil, previewText: nil)
-                        }
-                    })
-                ]), ActionSheetItemGroup(items: [
-                    ActionSheetButtonItem(title: strongSelf.presentationData.strings.Common_Cancel, color: .accent, font: .bold, action: { [weak actionSheet] in
-                        actionSheet?.dismissAnimated()
-                    })
-                ])])
+                    }
+                })))
+                items.append(.action(ContextMenuActionItem(text: strongSelf.presentationData.strings.ShareMenu_CopyShareLink, icon: { theme in
+                    return generateTintedImage(image: UIImage(bundleImageName: "Chat/Context Menu/Copy"), color: theme.contextMenu.primaryColor)
+                }, action: { _, f in
+                    f(.default)
+                    UIPasteboard.general.string = url
+                })))
+                items.append(.action(ContextMenuActionItem(text: strongSelf.presentationData.strings.Conversation_AddToReadingList, icon: { theme in
+                    return generateTintedImage(image: UIImage(bundleImageName: "Chat/Context Menu/ReadingList"), color: theme.contextMenu.primaryColor)
+                }, action: { _, f in
+                    f(.default)
+                    if let link = URL(string: url) {
+                        let _ = try? SSReadingList.default()?.addItem(with: link, title: nil, previewText: nil)
+                    }
+                })))
+                
+                let source: ContextContentSource
+                if let contentNode = params?.contentNode {
+                    source = .reference(PeerInfoLinkContextReferenceContentSource(sourceView: contentNode.view))
+                } else if let messageNode = params?.messageNode {
+                    source = .reference(PeerInfoLinkContextReferenceContentSource(sourceView: messageNode.view))
+                } else if let location = strongSelf.linkContextMenuLocation(url: url) {
+                    source = .location(PeerInfoLinkContextLocationContentSource(location: location))
+                } else {
+                    source = .location(PeerInfoLinkContextLocationContentSource(location: strongSelf.view.convert(CGPoint(x: strongSelf.view.bounds.midX, y: strongSelf.view.bounds.midY), to: nil)))
+                }
+                let contextController = makeContextController(presentationData: strongSelf.presentationData, source: source, items: .single(ContextController.Items(content: .list(items))), recognizer: params?.gesture, gesture: nil)
                 strongSelf.view.endEditing(true)
-                strongSelf.controller?.present(actionSheet, in: .window(.root))
+                strongSelf.controller?.presentInGlobalOverlay(contextController)
             default:
                 break
             }
@@ -1794,21 +1824,19 @@ final class PeerInfoScreenNode: ViewControllerTracingNode, PeerInfoScreenNodePro
                     }
                 }
                 if confirm {
-                    let controller = ActionSheetController(presentationData: strongSelf.presentationData)
-                    let dismissAction: () -> Void = { [weak controller] in
-                        controller?.dismissAnimated()
-                    }
-                    
-                    var items: [ActionSheetItem] = []
-                    items.append(ActionSheetButtonItem(title: strongSelf.presentationData.strings.Settings_CancelUpload, color: .destructive, action: {
-                        dismissAction()
-                        proceed()
-                    }))
-                    controller.setItemGroups([
-                        ActionSheetItemGroup(items: items),
-                        ActionSheetItemGroup(items: [ActionSheetButtonItem(title: strongSelf.presentationData.strings.Common_Cancel, action: { dismissAction() })])
-                    ])
-                    strongSelf.controller?.present(controller, in: .window(.root), with: ViewControllerPresentationArguments(presentationAnimation: .modalSheet))
+                    let presentationData = strongSelf.presentationData
+                    let controller = AlertScreen(
+                        title: presentationData.strings.Avatar_CancelUploadConfirmation_Title,
+                        text: "",
+                        actions: [
+                            .init(title: presentationData.strings.Common_Cancel),
+                            .init(title: presentationData.strings.Settings_CancelUpload, type: .defaultDestructive, action: {
+                                proceed()
+                            })
+                        ],
+                        updatedPresentationData: (initial: presentationData, signal: .single(presentationData))
+                    )
+                    strongSelf.controller?.present(controller, in: .window(.root), with: nil)
                 } else {
                     proceed()
                 }
@@ -1831,6 +1859,38 @@ final class PeerInfoScreenNode: ViewControllerTracingNode, PeerInfoScreenNodePro
             if let (layout, navigationHeight) = strongSelf.validLayout {
                 strongSelf.containerLayoutUpdated(layout: layout, navigationHeight: navigationHeight, transition: animated ? .animated(duration: 0.35, curve: .slide) : .immediate, additive: false)
             }
+        }
+
+        // MARK: NAGRAM — A forum topic and Saved Messages can have their own profile titles.
+        if self.headerNode.isGroupOrChannelProfile {
+            let editorTarget: Signal<(id: EnginePeer.Id?, peer: EnginePeer?), NoError> = context.account.viewTracker.peerView(peerId)
+            |> map { view in
+                guard let peer = view.peers[peerId], let id = EnginePeer(peer).nagramPeerRemarkId else {
+                    return (id: nil, peer: nil)
+                }
+                return (id: id, peer: view.peers[id].map(EnginePeer.init))
+            }
+            let accountId = context.account.peerId.toInt64()
+            let editorState = editorTarget
+            |> distinctUntilChanged(isEqual: { $0.id == $1.id && $0.peer == $1.peer })
+            |> mapToSignal { target -> Signal<(EnginePeer?, String?), NoError> in
+                guard let id = target.id else { return .single((nil, nil)) }
+                let remark: Signal<String?, NoError> = nagramPeerRemarkSignal(accountPeerId: accountId, peerId: id.toInt64())
+                return remark |> map { (name: String?) -> (EnginePeer?, String?) in (target.peer, name) }
+            }
+            self.peerRemarkDisposable = (editorState |> deliverOnMainQueue).startStrict(next: { [weak self] editorPeer, remark in
+                guard let self else { return }
+                if let editorPeer {
+                    self.headerNode.openPeerRemarkEditor = { [weak self] in
+                        guard let self, !self.state.isEditing else { return }
+                        self.controller?.push(nagramPeerRemarkController(context: self.context, peer: editorPeer))
+                    }
+                } else {
+                    self.headerNode.openPeerRemarkEditor = nil
+                }
+                self.headerNode.peerRemark = remark
+                self.requestLayout()
+            })
         }
         
         self.performNavigationButtonAction = { [weak self] key, source, gesture in
@@ -2256,6 +2316,10 @@ final class PeerInfoScreenNode: ViewControllerTracingNode, PeerInfoScreenNodePro
                 strongSelf.chatInterfaceInteraction.selectionState = strongSelf.state.selectedMessageIds.flatMap { ChatInterfaceSelectionState(selectedIds: $0) }
                 strongSelf.paneContainerNode.updateSelectedMessageIds(strongSelf.state.selectedMessageIds, animated: true)
             case .selectionDone:
+                if strongSelf.paneContainerNode.isEditingProfileTabs { // MARK: NAGRAM
+                    strongSelf.paneContainerNode.finishEditingProfileTabs()
+                    return
+                }
                 strongSelf.state = strongSelf.state.withSelectedMessageIds(nil).withSelectedStoryIds(nil).withPaneIsReordering(false)
                 if let (layout, navigationHeight) = strongSelf.validLayout {
                     strongSelf.containerLayoutUpdated(layout: layout, navigationHeight: navigationHeight, transition: .animated(duration: 0.4, curve: .spring), additive: false)
@@ -2274,7 +2338,7 @@ final class PeerInfoScreenNode: ViewControllerTracingNode, PeerInfoScreenNodePro
                     switch currentPaneKey {
                     case .savedMessagesChats:
                         if let controller = strongSelf.controller {
-                            PeerInfoScreenImpl.openSavedMessagesMoreMenu(context: strongSelf.context, sourceController: controller, isViewingAsTopics: true, sourceView: strongSelf.navigationMenuSourceView(source), gesture: gesture)
+                            PeerInfoChatMenus.openSavedMessagesMoreMenu(context: strongSelf.context, sourceController: controller, isViewingAsTopics: true, sourceView: strongSelf.navigationMenuSourceView(source), gesture: gesture)
                         }
                     default:
                         strongSelf.displayMediaGalleryContextMenu(source: source, gesture: gesture)
@@ -2334,35 +2398,7 @@ final class PeerInfoScreenNode: ViewControllerTracingNode, PeerInfoScreenNodePro
             guard let strongSelf = self, let controller = strongSelf.controller else {
                 return
             }
-            let languageCode = strongSelf.presentationData.strings.baseLanguageCode
-            let title = nagramProfileBadgeString(nagramProfileBadgeTitleKey(badge), languageCode: languageCode)
-            let text = nagramProfileBadgeString(nagramProfileBadgeInfoKey(badge), languageCode: languageCode)
-            
-            let attributedText = NSMutableAttributedString(string: title, attributes: [
-                .font: Font.semibold(13.0),
-                .foregroundColor: UIColor.white
-            ])
-            attributedText.append(NSAttributedString(string: "\n\(text)", attributes: [
-                .font: Font.regular(13.0),
-                .foregroundColor: UIColor.white.withAlphaComponent(0.86)
-            ]))
-            
-            let sourceRect = sourceView.convert(sourceView.bounds, to: controller.view)
-            let tooltipController = TooltipScreen(
-                context: strongSelf.context,
-                account: strongSelf.context.account,
-                sharedContext: strongSelf.context.sharedContext,
-                text: .attributedString(text: attributedText),
-                style: .customBlur(UIColor(rgb: 0x000000, alpha: 0.65), -4.0),
-                arrowStyle: .small,
-                location: .point(sourceRect, .bottom),
-                isShimmering: true,
-                cornerRadius: 10.0,
-                shouldDismissOnTouch: { _, _ in
-                    return .dismiss(consume: false)
-                }
-            )
-            controller.present(tooltipController, in: .current)
+            nagramShowProfileBadgeInfo(badge, languageCode: strongSelf.presentationData.strings.baseLanguageCode, sourceView: sourceView, context: strongSelf.context, controller: controller)
         }
         
         let screenData: Signal<PeerInfoScreenData, NoError>
@@ -2498,7 +2534,7 @@ final class PeerInfoScreenNode: ViewControllerTracingNode, PeerInfoScreenNodePro
                 switchToUpgradableGifts = true
             }
             
-            screenData = peerInfoScreenData(context: context, peerId: peerId, strings: self.presentationData.strings, dateTimeFormat: self.presentationData.dateTimeFormat, isSettings: self.isSettings, isMyProfile: self.isMyProfile, hintGroupInCommon: hintGroupInCommon, existingRequestsContext: requestsContext, existingProfileGiftsContext: profileGiftsContext, existingProfileGiftsCollectionsContext: nil, chatLocation: self.chatLocation, chatLocationContextHolder: self.chatLocationContextHolder, sharedMediaFromForumTopic: self.sharedMediaFromForumTopic, privacySettings: self.privacySettings.get(), forceHasGifts: initialPaneKey == .gifts, switchToUpgradableGifts: switchToUpgradableGifts, hidesSavedMessagesChats: controller.hidesSavedMessagesChats)
+            screenData = peerInfoScreenData(context: context, peerId: peerId, strings: self.presentationData.strings, dateTimeFormat: self.presentationData.dateTimeFormat, isSettings: self.isSettings, isMyProfile: self.isMyProfile, hintGroupInCommon: hintGroupInCommon, existingRequestsContext: requestsContext, existingProfileGiftsContext: profileGiftsContext, existingProfileGiftsCollectionsContext: nil, chatLocation: self.chatLocation, chatLocationContextHolder: self.chatLocationContextHolder, sharedMediaFromForumTopic: self.sharedMediaFromForumTopic, privacySettings: self.privacySettings.get(), forceHasGifts: initialPaneKey == .gifts, switchToUpgradableGifts: switchToUpgradableGifts, hidesSavedMessagesChats: controller.hidesSavedMessagesChats, waitsForUncachedStories: true)
                        
             var previousTimestamp: Double?
             self.headerNode.displayPremiumIntro = { [weak self] sourceView, peerStatus, emojiStatusFileAndPack, white in
@@ -2765,25 +2801,42 @@ final class PeerInfoScreenNode: ViewControllerTracingNode, PeerInfoScreenNodePro
             strongSelf.cachedDataPromise.set(.single(data.cachedData))
         })
         
-        // MARK: NEXTGRAM — Refresh profile display settings, including the local Premium badge.
-        self.nagramProfileSettingsDisposable.set(combineLatest(
+        // MARK: NAGRAM — 资料页增强开关变化后重建 infoItems。
+        let nagramDisposables = DisposableSet()
+        nagramDisposables.add(combineLatest(
             queue: Queue.mainQueue(),
             nagramBoolSignal("nagram.showProfileId", defaultValue: false),
             nagramBoolSignal("nagram.showDC", defaultValue: false),
             nagramBoolSignal("nagram.showRegDate", defaultValue: false),
             nagramBoolSignal("nagram.showCommonGroupMessages", defaultValue: false),
-            nagramBoolSignal("nagram.localPremiumEnabled", defaultValue: false),
-            nagramBoolSignal("nextgram.showLocalProfileCard", defaultValue: false), // MARK: NEXTGRAM
-            nagramStringSignal("nextgram.localProfileStars", defaultValue: ""), // MARK: NEXTGRAM
-            nagramStringSignal("nextgram.localProfileTon", defaultValue: ""), // MARK: NEXTGRAM
-            nagramStringSignal("nextgram.localProfilePhone", defaultValue: ""), // MARK: NEXTGRAM
-            nagramStringSignal("nextgram.localProfileRating", defaultValue: ""), // MARK: NEXTGRAM
-            nagramBoolSignal("nextgram.showcasePhoneEnabled", defaultValue: NagramSettings.shared.showLocalProfileCard), // MARK: NEXTGRAM
-            nagramBoolSignal("nextgram.showcaseRatingEnabled", defaultValue: NagramSettings.shared.showLocalProfileCard), // MARK: NEXTGRAM
-            combineLatest(nagramBoolSignal("nextgram.showcaseTonEnabled", defaultValue: true), nagramBoolSignal("nextgram.modernProfileMusicCard", defaultValue: true)) // MARK: NEXTGRAM
-        ).startStrict(next: { [weak self] _, _, _, _, _, _, _, _, _, _, _, _, _ in // MARK: NEXTGRAM
+            nagramProfilePaneSettingsSignal()
+        ).startStrict(next: { [weak self] _, _, _, _, paneSettings in
+            guard let self else {
+                return
+            }
+            self.profilePaneSettingsByScope = paneSettings
+            let panesChanged = self.data.map { self.applyProfilePaneSettings(to: $0) } ?? false
+            self.requestLayout(animated: panesChanged)
+        }))
+        nagramDisposables.add(nagramProfileRowSettingsChanges(accountPeerId: context.account.peerId.toInt64(), peerId: peerId.toInt64(), threadId: chatLocation.threadId).startStrict(next: { [weak self] in
             self?.requestLayout(animated: false)
         }))
+        // MARK: NEXTGRAM — Refresh profile display settings, including the local Premium badge.
+        nagramDisposables.add(combineLatest(
+            queue: Queue.mainQueue(),
+            nagramBoolSignal("nagram.localPremiumEnabled", defaultValue: false),
+            nagramBoolSignal("nextgram.showLocalProfileCard", defaultValue: false),
+            nagramStringSignal("nextgram.localProfileStars", defaultValue: ""),
+            nagramStringSignal("nextgram.localProfileTon", defaultValue: ""),
+            nagramStringSignal("nextgram.localProfilePhone", defaultValue: ""),
+            nagramStringSignal("nextgram.localProfileRating", defaultValue: ""),
+            nagramBoolSignal("nextgram.showcasePhoneEnabled", defaultValue: NagramSettings.shared.showLocalProfileCard),
+            nagramBoolSignal("nextgram.showcaseRatingEnabled", defaultValue: NagramSettings.shared.showLocalProfileCard),
+            combineLatest(nagramBoolSignal("nextgram.showcaseTonEnabled", defaultValue: true), nagramBoolSignal("nextgram.modernProfileMusicCard", defaultValue: true))
+        ).startStrict(next: { [weak self] _, _, _, _, _, _, _, _, _ in
+            self?.requestLayout(animated: false)
+        }))
+        self.nagramProfileSettingsDisposable.set(nagramDisposables)
         
         // MARK: NAGRAM — 设置页联系人 / 通话记录入口随底栏设置刷新
         if self.isSettings {
@@ -2958,6 +3011,7 @@ final class PeerInfoScreenNode: ViewControllerTracingNode, PeerInfoScreenNodePro
         self.addMemberDisposable.dispose()
         self.preloadHistoryDisposable.dispose()
         self.nagramProfileSettingsDisposable.dispose() // MARK: NAGRAM
+        self.peerRemarkDisposable?.dispose() // MARK: NAGRAM
         self.nagramTabEntriesDisposable?.dispose() // MARK: NAGRAM
         self.shareThemePreloadDisposable.dispose()
         self.resolvePeerByNameDisposable?.dispose()
@@ -2984,6 +3038,12 @@ final class PeerInfoScreenNode: ViewControllerTracingNode, PeerInfoScreenNodePro
     
     override func didLoad() {
         super.didLoad()
+
+        // MARK: NAGRAM — The header and scroll view are siblings. Observe both without changing the touch target.
+        let peerRemarkGesture = UILongPressGestureRecognizer(target: self, action: #selector(self.handlePeerRemarkLongPress(_:)))
+        peerRemarkGesture.delegate = self.wrappedGestureRecognizerDelegate
+        peerRemarkGesture.delaysTouchesEnded = false
+        self.view.addGestureRecognizer(peerRemarkGesture)
                 
         self.view.disablesInteractiveTransitionGestureRecognizerNow = { [weak self] in
             if let strongSelf = self {
@@ -3048,6 +3108,19 @@ final class PeerInfoScreenNode: ViewControllerTracingNode, PeerInfoScreenNodePro
     private let shareThemePreloadDisposable = MetaDisposable()
     private var didPreloadShareTheme = false
 
+    // MARK: NAGRAM
+    @discardableResult
+    private func applyProfilePaneSettings(to data: PeerInfoScreenData) -> Bool {
+        guard let scope = data.profilePaneScope else { return false }
+        let settings = self.profilePaneSettingsByScope[scope] ?? NagramSettings.shared.profilePaneSettings(for: scope)
+        guard data.profilePaneSettings != settings else { return false }
+        if let pane = self.temporarilyRevealedPane, !settings.isHidden(pane.nagramProfilePane) {
+            self.temporarilyRevealedPane = nil
+        }
+        data.applyProfilePaneSettings(settings, revealing: self.temporarilyRevealedPane)
+        return true
+    }
+
     private func updateData(_ data: PeerInfoScreenData) {
         let previousData = self.data
         if !self.didPreloadShareTheme, let peer = data.peer, peer.id != self.context.account.peerId, let addressName = peer.addressName, !addressName.isEmpty {
@@ -3065,6 +3138,7 @@ final class PeerInfoScreenNode: ViewControllerTracingNode, PeerInfoScreenNodePro
                 previousMemberCount = memberList.count
             }
         }
+        self.applyProfilePaneSettings(to: data) // MARK: NAGRAM
         self.data = data
         if previousData?.members?.membersContext !== data.members?.membersContext {
             if let peer = data.peer, let _ = data.members {
@@ -3191,6 +3265,9 @@ final class PeerInfoScreenNode: ViewControllerTracingNode, PeerInfoScreenNodePro
                 }
                 // The music strip arriving or leaving changes the header's height, and the page moves with it.
                 if self.hasProfileMusic(data: previousData) != self.hasProfileMusic(data: data) {
+                    infoUpdated = true
+                }
+                if previousData?.agentState != data.agentState {
                     infoUpdated = true
                 }
             }
@@ -3654,44 +3731,6 @@ final class PeerInfoScreenNode: ViewControllerTracingNode, PeerInfoScreenNodePro
         contextController.pushItems(items: .single(ContextController.Items(content: .list(subItems))))
     }
     
-    private func editingOpenNotificationSettings() {
-        let _ = (combineLatest(
-            self.context.engine.data.get(
-                TelegramEngine.EngineData.Item.Peer.NotificationSettings(id: self.peerId),
-                TelegramEngine.EngineData.Item.NotificationSettings.Global()
-            ),
-            self.context.engine.peers.notificationSoundList()
-        )
-        |> deliverOnMainQueue).startStandalone(next: { [weak self] settings, notificationSoundList in
-            guard let strongSelf = self else {
-                return
-            }
-            
-            let (peerSettings, globalSettings) = settings
-            
-            let muteSettingsController = notificationMuteSettingsController(presentationData: strongSelf.presentationData, notificationSoundList: notificationSoundList, notificationSettings: globalSettings.groupChats._asMessageNotificationSettings(), soundSettings: nil, openSoundSettings: {
-                guard let strongSelf = self else {
-                    return
-                }
-                let soundController = notificationSoundSelectionController(context: strongSelf.context, updatedPresentationData: strongSelf.controller?.updatedPresentationData, isModal: true, currentSound: peerSettings.messageSound._asMessageSound(), defaultSound: globalSettings.groupChats.sound._asMessageSound(), completion: { sound in
-                    guard let strongSelf = self else {
-                        return
-                    }
-                    let _ = strongSelf.context.engine.peers.updatePeerNotificationSoundInteractive(peerId: strongSelf.peerId, threadId: strongSelf.chatLocation.threadId, sound: sound).startStandalone()
-                })
-                soundController.navigationPresentation = .modal
-                strongSelf.controller?.push(soundController)
-            }, updateSettings: { value in
-                guard let strongSelf = self else {
-                    return
-                }
-                let _ = strongSelf.context.engine.peers.updatePeerMuteSetting(peerId: strongSelf.peerId, threadId: strongSelf.chatLocation.threadId, muteInterval: value).startStandalone()
-            })
-            strongSelf.view.endEditing(true)
-            strongSelf.controller?.present(muteSettingsController, in: .window(.root))
-        })
-    }
-    
     private func editingOpenSoundSettings() {
         let _ = (self.context.engine.data.get(
             TelegramEngine.EngineData.Item.Peer.NotificationSettings(id: self.peerId),
@@ -3833,17 +3872,14 @@ final class PeerInfoScreenNode: ViewControllerTracingNode, PeerInfoScreenNodePro
             } else {
                 if block {
                     let presentationData = strongSelf.presentationData
-                    let actionSheet = ActionSheetController(presentationData: presentationData)
-                    let dismissAction: () -> Void = { [weak actionSheet] in
-                        actionSheet?.dismissAnimated()
-                    }
                     let reportSpam = false
                     let deleteChat = false
-                    actionSheet.setItemGroups([
-                        ActionSheetItemGroup(items: [
-                            ActionSheetTextItem(title: presentationData.strings.UserInfo_BlockConfirmationTitle(peer.compactDisplayTitle).string),
-                            ActionSheetButtonItem(title: presentationData.strings.UserInfo_BlockActionTitle(peer.compactDisplayTitle).string, color: .destructive, action: {
-                                dismissAction()
+                    let alertController = AlertScreen(
+                        title: presentationData.strings.UserInfo_BlockConfirmation(peer.compactDisplayTitle).string,
+                        text: presentationData.strings.UserInfo_BlockConfirmationTitle(peer.compactDisplayTitle).string,
+                        actions: [
+                            .init(title: presentationData.strings.Common_Cancel),
+                            .init(title: presentationData.strings.Conversation_Block, type: .defaultDestructive, action: {
                                 guard let strongSelf = self else {
                                     return
                                 }
@@ -3858,11 +3894,11 @@ final class PeerInfoScreenNode: ViewControllerTracingNode, PeerInfoScreenNodePro
                                 
                                 deleteSendMessageIntents(peerId: strongSelf.peerId)
                             })
-                        ]),
-                        ActionSheetItemGroup(items: [ActionSheetButtonItem(title: presentationData.strings.Common_Cancel, action: { dismissAction() })])
-                    ])
+                        ],
+                        updatedPresentationData: (initial: presentationData, signal: .single(presentationData))
+                    )
                     strongSelf.view.endEditing(true)
-                    strongSelf.controller?.present(actionSheet, in: .window(.root))
+                    strongSelf.controller?.present(alertController, in: .window(.root))
                 } else {
                     let text: String
                     if block {
@@ -3943,23 +3979,18 @@ final class PeerInfoScreenNode: ViewControllerTracingNode, PeerInfoScreenNodePro
         switch type {
         case let .reaction(sourceMessageId):
             let presentationData = self.presentationData
-            let actionSheet = ActionSheetController(presentationData: presentationData)
-            let dismissAction: () -> Void = { [weak actionSheet] in
-                actionSheet?.dismissAnimated()
-            }
-            actionSheet.setItemGroups([
-                ActionSheetItemGroup(items: [
-                    ActionSheetTextItem(title: presentationData.strings.ReportPeer_ReportReaction_Text),
-                    ActionSheetButtonItem(title: presentationData.strings.ReportPeer_ReportReaction_BanAndReport, color: .destructive, action: { [weak self] in
-                        dismissAction()
+            let alertController = AlertScreen(
+                configuration: AlertScreen.Configuration(actionAlignment: .vertical),
+                text: presentationData.strings.ReportPeer_ReportReaction_Text,
+                actions: [
+                    .init(title: presentationData.strings.ReportPeer_ReportReaction_BanAndReport, type: .destructive, action: { [weak self] in
                         guard let self else {
                             return
                         }
                         self.activeActionDisposable.set(self.context.engine.privacy.requestUpdatePeerIsBlocked(peerId: self.peerId, isBlocked: true, sourceMessageId: sourceMessageId).startStrict())
                         self.controller?.present(UndoOverlayController(presentationData: self.presentationData, content: .emoji(name: "PoliceCar", text: self.presentationData.strings.Report_Succeed), elevatedLayout: false, action: { _ in return false }), in: .current)
                     }),
-                    ActionSheetButtonItem(title: presentationData.strings.ReportPeer_ReportReaction_Report, action: { [weak self] in
-                        dismissAction()
+                    .init(title: presentationData.strings.ReportPeer_ReportReaction_Report, type: .generic, action: { [weak self] in
                         guard let self else {
                             return
                         }
@@ -3970,11 +4001,12 @@ final class PeerInfoScreenNode: ViewControllerTracingNode, PeerInfoScreenNodePro
                             }
                             strongSelf.controller?.present(UndoOverlayController(presentationData: strongSelf.presentationData, content: .emoji(name: "PoliceCar", text: strongSelf.presentationData.strings.Report_Succeed), elevatedLayout: false, action: { _ in return false }), in: .current)
                         })
-                    })
-                ]),
-                ActionSheetItemGroup(items: [ActionSheetButtonItem(title: presentationData.strings.Common_Cancel, action: { dismissAction() })])
-            ])
-            self.controller?.present(actionSheet, in: .window(.root))
+                    }),
+                    .init(title: presentationData.strings.Common_Cancel)
+                ],
+                updatedPresentationData: (initial: presentationData, signal: .single(presentationData))
+            )
+            self.controller?.present(alertController, in: .window(.root))
         default:
             contextController?.dismiss()
             
@@ -4703,9 +4735,7 @@ final class PeerInfoScreenNode: ViewControllerTracingNode, PeerInfoScreenNodePro
         }
         
         var location: PeerGeoLocation?
-        if let cachedData = data.cachedData as? CachedChannelData, let locationValue = cachedData.peerGeoLocation {
-            location = locationValue
-        } else if let cachedData = data.cachedData as? CachedUserData, let businessLocation = cachedData.businessLocation, let coordinates = businessLocation.coordinates {
+        if let cachedData = data.cachedData as? CachedUserData, let businessLocation = cachedData.businessLocation, let coordinates = businessLocation.coordinates {
             location = PeerGeoLocation(latitude: coordinates.latitude, longitude: coordinates.longitude, address: businessLocation.address)
         }
         
@@ -4732,9 +4762,8 @@ final class PeerInfoScreenNode: ViewControllerTracingNode, PeerInfoScreenNodePro
         
     private func openPeerInfo(peer: EnginePeer, isMember: Bool) {
         let mode: PeerInfoControllerMode = .generic
-        if let infoController = self.context.sharedContext.makePeerInfoController(context: self.context, updatedPresentationData: nil, peer: peer, mode: mode, avatarInitiallyExpanded: false, fromChat: false, requestsContext: nil) {
-            (self.controller?.navigationController as? NavigationController)?.pushViewController(infoController)
-        }
+        // Through the controller, which is on the main actor (this node isn't): today's kinds keep their timing.
+        self.controller?.openMemberPeerInfo(peer: peer, mode: mode)
     }
     
     func performMemberAction(member: PeerInfoMember, action: PeerInfoMemberAction) {
@@ -4807,11 +4836,15 @@ final class PeerInfoScreenNode: ViewControllerTracingNode, PeerInfoScreenNodePro
             }
         case .remove:
             // MARK: NAGRAM — 移除成员时可同时删除其全部消息
-            if NagramSettings.shared.memberAdminActionsOnMemberList, case let .channel(channel) = peer, case .group = channel.info, channel.hasPermission(.deleteAllMessages), case let .channelMember(participant, _) = member {
-                self.nagramPresentRemoveMemberActions(chatPeer: peer, participant: participant)
+            if case let .channelMember(participant, _) = member, self.nagramPresentRemoveMemberActions(chatPeer: peer, participant: participant) {
                 return
             }
-            data.members?.membersContext.removeMember(memberId: member.id)
+            data.members?.membersContext.removeMember(memberId: member.id, failed: { [weak self] in
+                guard let self else {
+                    return
+                }
+                self.controller?.present(textAlertController(context: self.context, updatedPresentationData: self.controller?.updatedPresentationData, title: nil, text: self.presentationData.strings.Login_UnknownError, actions: [TextAlertAction(type: .defaultAction, title: self.presentationData.strings.Common_OK, action: {})]), in: .window(.root))
+            })
         case let .openStories(sourceView):
             guard let controller = self.controller else {
                 return
@@ -4887,11 +4920,48 @@ final class PeerInfoScreenNode: ViewControllerTracingNode, PeerInfoScreenNodePro
         }
     }
     
-    private func performBioLinkAction(action: TextLinkItemActionType, item: TextLinkItem) {
+    private func performBioLinkAction(action: TextLinkItemActionType, item: TextLinkItem, sourceNode: ASDisplayNode?, sourceRect: CGRect?) {
         guard let data = self.data, let peer = data.peer, let controller = self.controller else {
             return
         }
-        self.context.sharedContext.handleTextLinkAction(context: self.context, peerId: peer.id, navigateDisposable: self.resolveUrlDisposable, controller: controller, action: action, itemLink: item)
+        self.context.sharedContext.handleTextLinkAction(context: self.context, peerId: peer.id, navigateDisposable: self.resolveUrlDisposable, controller: controller, action: action, itemLink: item, sourceView: sourceNode?.view, sourceRect: sourceRect)
+    }
+    
+    /// The long-pressed link's position on screen, found among the visible shared-link rows of the current pane: the
+    /// list rows report a long tap with only the message, so the anchor is looked up by the link itself.
+    fileprivate func linkContextMenuLocation(url: String) -> CGPoint? {
+        guard let paneNode = self.paneContainerNode.currentPane?.node else {
+            return nil
+        }
+        var result: CGPoint?
+        func search(_ node: ASDisplayNode) {
+            if result != nil {
+                return
+            }
+            if let itemNode = node as? ListMessageSnippetItemNode {
+                let linkNode = itemNode.linkNode
+                if let attributedString = linkNode.cachedLayout?.attributedString {
+                    attributedString.enumerateAttribute(NSAttributedString.Key(rawValue: TelegramTextAttributes.URL), in: NSRange(location: 0, length: attributedString.length), options: []) { value, range, stop in
+                        guard let value = value as? String, value == url else {
+                            return
+                        }
+                        if let rects = linkNode.attributeRects(name: TelegramTextAttributes.URL, at: range.location), let firstRect = rects.first {
+                            let rect = rects.dropFirst().reduce(firstRect, { $0.union($1) })
+                            result = linkNode.view.convert(CGPoint(x: rect.midX, y: rect.midY), to: nil)
+                        } else {
+                            result = linkNode.view.convert(CGPoint(x: linkNode.bounds.midX, y: linkNode.bounds.midY), to: nil)
+                        }
+                        stop.pointee = true
+                    }
+                }
+                return
+            }
+            for subnode in node.subnodes ?? [] {
+                search(subnode)
+            }
+        }
+        search(paneNode)
+        return result
     }
     
     private func requestLayout(animated: Bool = false) {
@@ -4913,33 +4983,33 @@ final class PeerInfoScreenNode: ViewControllerTracingNode, PeerInfoScreenNodePro
                 isGroup = true
             }
             let presentationData = strongSelf.presentationData
-            let actionSheet = ActionSheetController(presentationData: presentationData)
-            let dismissAction: () -> Void = { [weak actionSheet] in
-                actionSheet?.dismissAnimated()
-            }
             
+            let alertTitle: String
             let title: String
             let text: String
             if isGroup {
+                alertTitle = strongSelf.presentationData.strings.ChannelInfo_DeleteGroup
                 title = strongSelf.presentationData.strings.PeerInfo_DeleteGroupTitle
                 text = strongSelf.presentationData.strings.PeerInfo_DeleteGroupText(peer.debugDisplayTitle).string
             } else {
+                alertTitle = strongSelf.presentationData.strings.ChannelInfo_DeleteChannel
                 title = strongSelf.presentationData.strings.PeerInfo_DeleteChannelTitle
                 text = strongSelf.presentationData.strings.PeerInfo_DeleteChannelText(peer.debugDisplayTitle).string
             }
             
-            actionSheet.setItemGroups([
-                ActionSheetItemGroup(items: [
-                    ActionSheetTextItem(title: text),
-                    ActionSheetButtonItem(title: title, color: .destructive, action: {
-                        dismissAction()
+            let alertController = AlertScreen(
+                title: alertTitle,
+                text: text,
+                actions: [
+                    .init(title: presentationData.strings.Common_Cancel),
+                    .init(title: title, type: .defaultDestructive, action: {
                         self?.deletePeerChat(peer: peer, globally: true)
-                    }),
-                ]),
-            ActionSheetItemGroup(items: [ActionSheetButtonItem(title: presentationData.strings.Common_Cancel, action: { dismissAction() })])
-            ])
+                    })
+                ],
+                updatedPresentationData: (initial: presentationData, signal: .single(presentationData))
+            )
             strongSelf.view.endEditing(true)
-            strongSelf.controller?.present(actionSheet, in: .window(.root))
+            strongSelf.controller?.present(alertController, in: .window(.root))
         })
     }
     
@@ -5347,10 +5417,13 @@ final class PeerInfoScreenNode: ViewControllerTracingNode, PeerInfoScreenNodePro
         
         self.controller?.navigationBar?.setRowHiddenByScreen(true, transition: .animated(duration: 0.3, curve: .easeInOut))
         
+        // A glass search bar, with its own glass close (X) at the row's right end.
+        var searchHasGlassClose = false
         if self.isSettings {
             self.setupFaqIfNeeded()
             
             if let settings = self.data?.globalSettings {
+                searchHasGlassClose = true
                 self.searchDisplayController = SearchDisplayController(
                     presentationData: self.presentationData,
                     mode: .navigation,
@@ -5433,6 +5506,7 @@ final class PeerInfoScreenNode: ViewControllerTracingNode, PeerInfoScreenNodePro
                 )
             }
         } else if let currentPaneKey = self.paneContainerNode.currentPaneKey, case .members = currentPaneKey {
+            searchHasGlassClose = true
             self.searchDisplayController = SearchDisplayController(presentationData: self.presentationData, mode: .navigation, placeholder: self.presentationData.strings.Common_Search, hasBackground: true, hasSeparator: true, contentNode: ChannelMembersSearchContainerNode(context: self.context, forceTheme: nil, peerId: self.peerId, mode: .searchMembers, filters: [], searchContext: self.groupMembersSearchContext, openPeer: { [weak self] peer, participant in
                 self?.openPeer(peerId: peer.id, navigation: .info(nil))
             }, updateActivity: { _ in
@@ -5536,9 +5610,16 @@ final class PeerInfoScreenNode: ViewControllerTracingNode, PeerInfoScreenNodePro
             
             // Search the chat the panes list, not the profile's own chat.
             let sharedMediaChatLocation = self.sharedMediaChatLocation
+            searchHasGlassClose = true
             self.searchDisplayController = SearchDisplayController(presentationData: self.presentationData, mode: .navigation, placeholder: self.presentationData.strings.Common_Search, hasBackground: false, contentNode: ChatHistorySearchContainerNode(context: self.context, peerId: sharedMediaChatLocation.peerId, threadId: sharedMediaChatLocation.chatLocation.threadId, tagMask: tagMask, interfaceInteraction: self.chatInterfaceInteraction), cancel: { [weak self] in
                 self?.deactivateSearch()
             }, fieldStyle: .glass)
+        }
+        
+        // The close comes in where the slot's search fades out with the row: the two swap icons one at a time.
+        if searchHasGlassClose, self.navigationItems.appliedSlotIsRightmost, let searchDisplayController = self.searchDisplayController {
+            searchDisplayController.closeReplacesScreenButton = true
+            self.navigationIconButton.setIconHiddenBySearch(true, animated: true)
         }
         
         self.searchDisplayController?.containerLayoutUpdated(layout, navigationBarHeight: navigationBarHeight, transition: .immediate)
@@ -5575,6 +5656,7 @@ final class PeerInfoScreenNode: ViewControllerTracingNode, PeerInfoScreenNodePro
         }
         self.searchDisplayController = nil
         searchDisplayController.deactivate(placeholder: nil)
+        self.navigationIconButton.setIconHiddenBySearch(false, animated: true)
         
         controller.dismissAllTooltips()
         
@@ -5895,6 +5977,14 @@ final class PeerInfoScreenNode: ViewControllerTracingNode, PeerInfoScreenNodePro
             return
         }
         self.validLayout = (layout, navigationHeight)
+
+        // MARK: NAGRAM — The regular header is hidden in management. Keep its navigation title on the actual name.
+        if self.headerNode.isGroupOrChannelProfile, let navigationItem = self.controller?.navigationItem {
+            let title = self.state.isEditing ? self.data?.peer?.debugDisplayTitle : nil
+            if navigationItem.title != title {
+                navigationItem.title = title
+            }
+        }
         
         self.headerNode.customNavigationContentNode = self.paneContainerNode.currentPane?.node.navigationContentNode
         
@@ -5937,6 +6027,7 @@ final class PeerInfoScreenNode: ViewControllerTracingNode, PeerInfoScreenNodePro
         let sideInsets = peerInfoSideInsets(layout: layout)
         let headerInset = sideInsets.base
         
+        let _ = self.updateNavigationButtonSets(layout: layout)
         let headerHeight = self.headerNode.update(width: layout.size.width, containerHeight: layout.size.height, containerInset: headerInset, sideInsets: sideInsets, statusBarHeight: layout.navigationBarStatusBarHeight ?? 0.0, navigationHeight: navigationHeight, presentedInFormSheet: layout.presentedInFormSheet, isMediaOnly: self.isMediaOnly, contentOffset: self.isMediaOnly ? 212.0 : self.scrollNode.view.contentOffset.y, paneContainerY: self.paneContainerNode.frame.minY, presentationData: self.presentationData, peer: self.data?.savedMessagesPeer ?? self.data?.peer, cachedData: self.data?.cachedData, threadData: self.data?.threadData, peerNotificationSettings: self.data?.peerNotificationSettings, threadNotificationSettings: self.data?.threadNotificationSettings, globalNotificationSettings: self.data?.globalNotificationSettings, statusData: self.data?.status, panelStatusData: self.customStatusData, isSecretChat: self.peerId.namespace == Namespaces.Peer.SecretChat, isContact: self.data?.isContact ?? false, isSettings: self.isSettings, state: self.state, profileGiftsContext: self.data?.profileGiftsContext, screenData: self.data, isSearching: self.searchDisplayController != nil, metrics: layout.metrics, deviceMetrics: layout.deviceMetrics, transition: transition, additive: additive, animateHeader: transition.isAnimated)
         
         let headerFrame = CGRect(origin: CGPoint(x: 0.0, y: contentHeight), size: CGSize(width: layout.size.width, height: layout.size.height))
@@ -6019,7 +6110,8 @@ final class PeerInfoScreenNode: ViewControllerTracingNode, PeerInfoScreenNodePro
                     wasAdded = true
                 }
                 
-                if wasAdded && transition.isAnimated && (self.isSettings || self.isMyProfile) && !self.state.isEditing {
+                let fadesIn = wasAdded && transition.isAnimated && (self.isSettings || self.isMyProfile || sectionId == AnyHashable(InfoSection.agentProviders)) && !self.state.isEditing
+                if fadesIn {
                     sectionNode.alpha = 0.0
                     transition.updateAlpha(node: sectionNode, alpha: self.underHeaderContentsAlpha, delay: 0.1)
                 }
@@ -6034,16 +6126,17 @@ final class PeerInfoScreenNode: ViewControllerTracingNode, PeerInfoScreenNodePro
                         contentHeight -= 16.0
                     }
                 }
-                let sectionHeight = sectionNode.update(context: self.context, width: sectionWidth, safeInsets: UIEdgeInsets(), hasCorners: !insets.left.isZero, presentationData: self.presentationData, items: sectionItems, transition: transition)
+                let sectionHeight = sectionNode.update(context: self.context, width: sectionWidth, safeInsets: UIEdgeInsets(), hasCorners: !insets.left.isZero, presentationData: self.presentationData, items: sectionItems, transition: fadesIn ? .immediate : transition)
                 let sectionFrame = CGRect(origin: CGPoint(x: sectionLeft, y: contentHeight), size: CGSize(width: sectionWidth, height: sectionHeight)) // MARK: NEXTGRAM
-                if additive {
+                if fadesIn {
+                    sectionNode.frame = sectionFrame
+                } else if additive {
                     transition.updateFrameAdditive(node: sectionNode, frame: sectionFrame)
                 } else {
                     transition.updateFrame(node: sectionNode, frame: sectionFrame)
                 }
                 
-                if wasAdded && transition.isAnimated && (self.isSettings || self.isMyProfile) && !self.state.isEditing {
-                } else {
+                if !fadesIn {
                     transition.updateAlpha(node: sectionNode, alpha: self.state.isEditing ? 0.0 : self.underHeaderContentsAlpha)
                 }
                 if !sectionHeight.isZero && !self.state.isEditing {
@@ -6178,11 +6271,10 @@ final class PeerInfoScreenNode: ViewControllerTracingNode, PeerInfoScreenNodePro
                         if let strongSelf = self, !messages.isEmpty {
                             strongSelf.performNavigationButtonAction?(.selectionDone, nil, nil)
                             
-                            let shareController = strongSelf.context.sharedContext.makeShareScreen(context: strongSelf.context, params: ShareControllerParams(subject: .messages(messages.sorted(by: { lhs, rhs in
-                                return lhs.index < rhs.index
-                            }).map({ $0._asMessage() })), externalShare: true, immediateExternalShare: true, updatedPresentationData: strongSelf.controller?.updatedPresentationData))
                             strongSelf.view.endEditing(true)
-                            strongSelf.controller?.present(shareController, in: .window(.root))
+                            strongSelf.context.sharedContext.presentExternalShare(context: strongSelf.context, subject: .messages(messages.sorted(by: { lhs, rhs in
+                                return lhs.index < rhs.index
+                            }).map({ $0._asMessage() })), shareAsLink: false)
                         }
                     })
                 }, forwardMessages: { [weak self] in
@@ -6395,6 +6487,7 @@ final class PeerInfoScreenNode: ViewControllerTracingNode, PeerInfoScreenNodePro
                 
         if let (layout, navigationHeight) = self.validLayout {
             let navigationHeight = self.updateNavigationHeight(width: layout.size.width - layout.safeInsets.left - layout.safeInsets.right, defaultHeight: navigationHeight, insets: UIEdgeInsets(), transition: transition)
+            let _ = self.updateNavigationButtonSets(layout: layout)
             
             if !additive {
                 let sideInsets = peerInfoSideInsets(layout: layout)
@@ -6427,7 +6520,7 @@ final class PeerInfoScreenNode: ViewControllerTracingNode, PeerInfoScreenNodePro
             }
             
             var disableTabSwitching = false
-            if self.state.selectedStoryIds != nil || self.state.paneIsReordering {
+            if self.state.selectedStoryIds != nil || self.state.paneIsReordering || self.paneContainerNode.isEditingProfileTabs { // MARK: NAGRAM
                 disableTabSwitching = true
             }
                         
@@ -6437,6 +6530,9 @@ final class PeerInfoScreenNode: ViewControllerTracingNode, PeerInfoScreenNodePro
             let paneSideInsets = peerInfoSideInsets(layout: layout)
             self.paneContainerNode.stripInsets = (paneSideInsets.stripLeft, paneSideInsets.stripRight)
             self.paneContainerNode.update(size: self.paneContainerNode.bounds.size, sideInset: paneSideInsets.paneSideInset, topInset: paneContainerTopInset, bottomInset: bottomInset, deviceMetrics: layout.deviceMetrics, visibleHeight: visibleHeight, expansionFraction: self.initialExpandPanes ? 1.0 : effectiveAreaExpansionFraction, presentationData: self.presentationData, data: self.data, areTabsHidden: self.headerNode.customNavigationContentNode != nil, disableTabSwitching: disableTabSwitching, navigationHeight: navigationHeight, transition: transition)
+            // A pinned tab on CoreList's engine at its top hands a drag down to the page, which unpins the tabs in one
+            // gesture (the user, 2026-11-18); a tab that is not pinned is locked at its top anyway.
+            self.paneContainerNode.currentPane?.node.setYieldsDownwardDragsAtTop(true)
           
             // iPhone Duo unfolded portrait: the search field ends left of the status island.
             let navigationButtonsWidth = layout.size.width - layout.safeInsets.left - layout.safeInsets.right - layout.navigationBarTrailingButtonsInset
@@ -6445,29 +6541,43 @@ final class PeerInfoScreenNode: ViewControllerTracingNode, PeerInfoScreenNodePro
             transition.updateFrame(node: self.headerNode.searchBarContainer, frame: CGRect(origin: CGPoint(x: layout.safeInsets.left, y: searchBarContainerY), size: CGSize(width: navigationButtonsWidth, height: navigationBarHeight)))
             transition.updateFrame(node: self.headerNode.searchContainer, frame: CGRect(origin: CGPoint(), size: layout.size))
 
-            var navigationFlags = PeerInfoNavigationFlags()
-            navigationFlags.isEditing = self.state.isEditing
-            navigationFlags.isSettings = self.isSettings
-            navigationFlags.isMyProfile = self.isMyProfile
-            navigationFlags.canEdit = peerInfoCanEdit(peer: self.data?.peer, chatLocation: self.chatLocation, threadData: self.data?.threadData, cachedData: self.data?.cachedData, isContact: self.data?.isContact)
-            if let data = self.data, !data.isPremiumRequiredForStoryPosting || data.accountIsPremium, case let .channel(channel) = data.peer, channel.hasPermission(.postStories) {
-                navigationFlags.channelCanPostStories = true
-            }
-            navigationFlags.paneKey = self.paneContainerNode.currentPaneKey
-            navigationFlags.isSelectingOrReordering = self.state.selectedMessageIds != nil || self.state.selectedStoryIds != nil || self.state.paneIsReordering
-            navigationFlags.hasSavedMessageTags = self.data?.hasSavedMessageTags ?? false
-            if let data = self.data, data.hasBotPreviewItems, case let .user(user) = data.peer, let botInfo = user.botInfo, botInfo.flags.contains(.canEdit) {
-                navigationFlags.canEditBotPreviews = true
-            }
-            navigationFlags.isOwnStories = self.data?.peer?.id == self.context.account.peerId
-            let navigationSets = peerInfoNavigationButtonSets(navigationFlags)
             let showsPaneSet = self.paneSetLatch.update(fraction: effectiveAreaExpansionFraction)
-
-            // iPhone Duo: the bar's column takes the icons; the header's title clears what stays in the row.
-            let iconsInSideColumn = !layout.presentedInFormSheet && sideColumnRegion(layout: layout, minY: (layout.navigationBarStatusBarHeight ?? 0.0) + 8.0, reservedBelow: (self.controller?.parent as? TabBarController)?.verticalTabBarFrame(for: layout)) != nil
-            self.headerNode.navigationRowRightButtonCount = peerInfoNavigationRowButtonCount(navigationSets.normal.right + navigationSets.expanded.right, iconsInSideColumn: iconsInSideColumn)
+            // Again: the pane container's update above may have switched the current pane.
+            let navigationSets = self.updateNavigationButtonSets(layout: layout)
             self.applyNavigationButtons(showsPaneSet ? navigationSets.expanded : navigationSets.normal)
         }
+    }
+
+    /// The bar's button sets for the current state. The header's title clears their right buttons, so this runs before
+    /// the header lays out: set after it, the title's first pass took the previous count.
+    private func updateNavigationButtonSets(layout: ContainerViewLayout) -> (normal: PeerInfoNavigationButtonSet, expanded: PeerInfoNavigationButtonSet) {
+        // MARK: NAGRAM — the tab editor always offers Done, even with the header partly collapsed.
+        if self.paneContainerNode.isEditingProfileTabs {
+            self.headerNode.navigationRowRightButtonCount = 1
+            let buttons = PeerInfoNavigationButtonSet(left: [], right: [.selectionDone])
+            return (buttons, buttons)
+        }
+        var navigationFlags = PeerInfoNavigationFlags()
+        navigationFlags.isEditing = self.state.isEditing
+        navigationFlags.isSettings = self.isSettings
+        navigationFlags.isMyProfile = self.isMyProfile
+        navigationFlags.canEdit = peerInfoCanEdit(peer: self.data?.peer, chatLocation: self.chatLocation, threadData: self.data?.threadData, cachedData: self.data?.cachedData, isContact: self.data?.isContact)
+        if let data = self.data, !data.isPremiumRequiredForStoryPosting || data.accountIsPremium, case let .channel(channel) = data.peer, channel.hasPermission(.postStories) {
+            navigationFlags.channelCanPostStories = true
+        }
+        navigationFlags.paneKey = self.paneContainerNode.currentPaneKey
+        navigationFlags.isSelectingOrReordering = self.state.selectedMessageIds != nil || self.state.selectedStoryIds != nil || self.state.paneIsReordering
+        navigationFlags.hasSavedMessageTags = self.data?.hasSavedMessageTags ?? false
+        if let data = self.data, data.hasBotPreviewItems, case let .user(user) = data.peer, let botInfo = user.botInfo, botInfo.flags.contains(.canEdit) {
+            navigationFlags.canEditBotPreviews = true
+        }
+        navigationFlags.isOwnStories = self.data?.peer?.id == self.context.account.peerId
+        let navigationSets = peerInfoNavigationButtonSets(navigationFlags)
+
+        // iPhone Duo: the bar's column takes the icons; the header's title clears what stays in the row.
+        let iconsInSideColumn = !layout.presentedInFormSheet && sideColumnRegion(layout: layout, minY: (layout.navigationBarStatusBarHeight ?? 0.0) + 8.0, reservedBelow: (self.controller?.parent as? TabBarController)?.verticalTabBarFrame(for: layout)) != nil
+        self.headerNode.navigationRowRightButtonCount = peerInfoNavigationTitleRowButtonCount(navigationSets, iconsInSideColumn: iconsInSideColumn)
+        return navigationSets
     }
     
     func scrollViewWillBeginDragging(_ scrollView: UIScrollView) {
@@ -6652,6 +6762,11 @@ final class PeerInfoScreenNode: ViewControllerTracingNode, PeerInfoScreenNodePro
                 if listNode.scroller.isDecelerating && listNode.scroller.contentOffset.y < listNode.scroller.contentInset.top {
                     return self.scrollNode.view
                 }
+            } else if let pane = self.paneContainerNode.currentPane, currentParent === pane.node.view, pane.node.isSpringingBackOntoTop {
+                // A tab on CoreList's engine (the Media tab's MediaGrid, the SparseItemGrid tabs) has no scroll view to
+                // find above: its spring back onto its top hands the touch to the page the same way, or a pinned tab
+                // could never be dragged back down (the user's report, 2026-11-18).
+                return self.scrollNode.view
             }
             currentParent = currentParent?.superview
         }
@@ -6837,25 +6952,27 @@ final class PeerInfoScreenNode: ViewControllerTracingNode, PeerInfoScreenNodePro
     }
 }
 
+// MARK: NAGRAM
+extension PeerInfoScreenNode: ASGestureRecognizerDelegate {
+    func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool {
+        guard self.headerNode.isTouchOnPeerRemarkTitle(touch), let target = touch.view else {
+            return false
+        }
+        // A badge or a navigation button drawn over the name keeps its own gestures.
+        return target.isDescendant(of: self.scrollNode.view) || target.isDescendant(of: self.headerNode.avatarListNode.view)
+    }
+
+    @objc private func handlePeerRemarkLongPress(_ recognizer: UILongPressGestureRecognizer) {
+        if recognizer.state == .began {
+            self.headerNode.openPeerRemarkEditor?()
+        }
+    }
+}
+
 public enum PeerInfoSwitchToGiftsTarget {
     case generic
     case upgradable
     case collection(Int64)
-}
-
-public struct PeerInfoSwitchToMediaTarget {
-    public enum Kind {
-        case photoVideo
-        case file
-    }
-    
-    public let kind: Kind
-    public let messageIndex: EngineMessage.Index
-    
-    public init(kind: Kind, messageIndex: EngineMessage.Index) {
-        self.kind = kind
-        self.messageIndex = messageIndex
-    }
 }
 
 public final class PeerInfoScreenImpl: ViewController, PeerInfoScreen, KeyShortcutResponder {
@@ -6882,7 +6999,7 @@ public final class PeerInfoScreenImpl: ViewController, PeerInfoScreen, KeyShortc
     private let switchToStoryFolder: Int64?
     private let switchToMediaTarget: PeerInfoSwitchToMediaTarget?
     private let sharedMediaFromForumTopic: (EnginePeer.Id, Int64)?
-    let chatLocation: ChatLocation
+    public let chatLocation: ChatLocation
     private let chatLocationContextHolder = Atomic<ChatLocationContextHolder?>(value: nil)
     
     public weak var parentController: TelegramRootControllerInterface?
@@ -7072,19 +7189,59 @@ public final class PeerInfoScreenImpl: ViewController, PeerInfoScreen, KeyShortc
             }
             |> distinctUntilChanged
             
-            let accountTabBarAvatarBadge: Signal<Int32, NoError> = combineLatest(notificationsFromAllAccounts, self.accountsAndPeers.get())
-            |> map { notificationsFromAllAccounts, primaryAndOther -> Int32 in
+            // The tab bar is ready once every tab has its image, and with several accounts this tab's image is the
+            // primary account's avatar, which `accountsAndPeers` gives only once every account is open. On a cold
+            // start with several accounts the avatar therefore comes from the primary account alone until then
+            // (`launchPrimaryAccountContext` emits only in that case), and the other accounts' badge shows once they
+            // are open. In every other case both wait for `accountsAndPeers`, as before.
+            let launchAvatarPeer: Signal<(Account, EnginePeer)?, NoError> = context.sharedContext.launchPrimaryAccountContext
+            |> filter { launchPrimary in
+                return launchPrimary?.account.id == context.account.id
+            }
+            |> take(1)
+            |> mapToSignal { _ -> Signal<(Account, EnginePeer)?, NoError> in
+                return context.engine.data.get(TelegramEngine.EngineData.Item.Peer.Peer(id: context.account.peerId))
+                |> map { peer -> (Account, EnginePeer)? in
+                    return peer.flatMap { (context.account, $0) }
+                }
+            }
+            let accountsAndPeers = self.accountsAndPeers.get()
+            let avatarPeerAndOthersBadge: Signal<((Account, EnginePeer)?, Int32?), NoError> = Signal { subscriber in
+                // The launch value is dropped once `accountsAndPeers` has emitted; both are checked and sent under one
+                // lock, so a late launch value cannot follow the accounts' one.
+                let hasAccountsAndPeers = Atomic<Bool>(value: false)
+                let disposables = DisposableSet()
+                disposables.add(launchAvatarPeer.start(next: { value in
+                    hasAccountsAndPeers.with { hasAccountsAndPeers in
+                        if !hasAccountsAndPeers {
+                            subscriber.putNext((value, nil))
+                        }
+                    }
+                }))
+                disposables.add(accountsAndPeers.start(next: { primaryAndOther in
+                    let (primary, other) = primaryAndOther
+                    var avatarPeer: (Account, EnginePeer)?
+                    var othersBadge: Int32 = 0
+                    if let primary, !other.isEmpty {
+                        avatarPeer = (primary.0.account, primary.1)
+                        othersBadge = other.reduce(into: 0, { (result, next) in
+                            result += next.2
+                        })
+                    }
+                    let _ = hasAccountsAndPeers.modify { _ in
+                        subscriber.putNext((avatarPeer, othersBadge))
+                        return true
+                    }
+                }))
+                return disposables
+            }
+            
+            let accountTabBarAvatarBadge: Signal<Int32, NoError> = combineLatest(notificationsFromAllAccounts, avatarPeerAndOthersBadge)
+            |> map { notificationsFromAllAccounts, avatarPeerAndOthersBadge -> Int32 in
                 if !notificationsFromAllAccounts {
                     return 0
                 }
-                let (primary, other) = primaryAndOther
-                if let _ = primary, !other.isEmpty {
-                    return other.reduce(into: 0, { (result, next) in
-                        result += next.2
-                    })
-                } else {
-                    return 0
-                }
+                return avatarPeerAndOthersBadge.1 ?? 0
             }
             |> distinctUntilChanged
             
@@ -7154,37 +7311,8 @@ public final class PeerInfoScreenImpl: ViewController, PeerInfoScreen, KeyShortc
                 return true
             })
             
-            let notificationsAuthorizationStatus = Promise<AccessType>(.allowed)
-            if #available(iOSApplicationExtension 10.0, iOS 10.0, *) {
-                notificationsAuthorizationStatus.set(
-                    .single(.allowed)
-                    |> then(DeviceAccess.authorizationStatus(applicationInForeground: context.sharedContext.applicationBindings.applicationInForeground, subject: .notifications)
-                    )
-                )
-            }
-            
-            let notificationsWarningSuppressed = Promise<Bool>(true)
-            if #available(iOSApplicationExtension 10.0, iOS 10.0, *) {
-                notificationsWarningSuppressed.set(
-                    .single(true)
-                    |> then(context.sharedContext.accountManager.noticeEntry(key: ApplicationSpecificNotice.permissionWarningKey(permission: .notifications)!)
-                        |> map { noticeView -> Bool in
-                            let timestamp = noticeView.value.flatMap({ ApplicationSpecificNotice.getTimestampValue($0) })
-                            if let timestamp = timestamp, timestamp > 0 {
-                                return true
-                            } else {
-                                return false
-                            }
-                        }
-                    )
-                )
-            }
-            
             // MARK: NAGRAM
-            let effectiveNotificationsWarningSuppressed = combineLatest(notificationsWarningSuppressed.get(), nagramBoolSignal("nagram.hideTabBarPermissionWarnings", defaultValue: false))
-            |> map { notificationsWarningSuppressed, hidePermissionWarnings in
-                return notificationsWarningSuppressed || hidePermissionWarnings
-            }
+            let showNotificationsWarning = settingsNotificationsPermissionWarning(context: context)
 
             let icon: UIImage?
             if useSpecialTabBarIcons() {
@@ -7193,9 +7321,8 @@ public final class PeerInfoScreenImpl: ViewController, PeerInfoScreen, KeyShortc
                 icon = UIImage(bundleImageName: "Chat List/Tabs/IconSettings")
             }
             
-            let tabBarItem: Signal<(String, UIImage?, UIImage?, String?, String?, Bool, Bool), NoError> = combineLatest(queue: .mainQueue(), self.context.sharedContext.presentationData, notificationsAuthorizationStatus.get(), effectiveNotificationsWarningSuppressed, context.engine.notices.getServerProvidedSuggestions(), accountTabBarAvatar, accountTabBarAvatarBadge) // MARK: NAGRAM
-            |> map { presentationData, notificationsAuthorizationStatus, notificationsWarningSuppressed, suggestions, accountTabBarAvatar, accountTabBarAvatarBadge -> (String, UIImage?, UIImage?, String?, String?, Bool, Bool) in
-                let notificationsWarning = shouldDisplayNotificationsPermissionWarning(status: notificationsAuthorizationStatus, suppressed:  notificationsWarningSuppressed)
+            let tabBarItem: Signal<(String, UIImage?, UIImage?, String?, String?, Bool, Bool), NoError> = combineLatest(queue: .mainQueue(), self.context.sharedContext.presentationData, showNotificationsWarning, context.engine.notices.getServerProvidedSuggestions(), accountTabBarAvatar, accountTabBarAvatarBadge) // MARK: NAGRAM
+            |> map { presentationData, notificationsWarning, suggestions, accountTabBarAvatar, accountTabBarAvatarBadge -> (String, UIImage?, UIImage?, String?, String?, Bool, Bool) in
                 let phoneNumberWarning = suggestions.contains(.validatePhoneNumber)
                 let passwordWarning = suggestions.contains(.validatePassword)
                 var otherAccountsBadge: String?
@@ -7244,6 +7371,7 @@ public final class PeerInfoScreenImpl: ViewController, PeerInfoScreen, KeyShortc
                     return nil
                 }
             }
+            |> nagramIgnoringChatThemesAndWallpapers // MARK: NAGRAM — 忽略对话自定义主题和壁纸
             |> distinctUntilChanged
             
             presentationDataSignal = combineLatest(
@@ -7382,6 +7510,9 @@ public final class PeerInfoScreenImpl: ViewController, PeerInfoScreen, KeyShortc
         }
     }
     
+    /// Settings left the tab bar while still on screen: its header collapses once it is off it (`viewDidDisappear`).
+    private var resetsHeaderExpansionOnDisappear = false
+    
     public override func didMove(toParent viewController: UIViewController?) {
         super.didMove(toParent: viewController)
         
@@ -7389,6 +7520,13 @@ public final class PeerInfoScreenImpl: ViewController, PeerInfoScreen, KeyShortc
             if viewController == nil {
                 self.movingInHierarchy = false
                 Queue.mainQueue().after(0.1) {
+                    // A swipe between tabs takes Settings out of the tab bar when it commits and slides it out for
+                    // 0.4 s more (`TabBarControllerImpl.commitTabSwipe`): collapsed now, the expanded photo would vanish
+                    // on screen. After a tap Settings is off the screen by now.
+                    if self.isViewLoaded, self.view.window != nil {
+                        self.resetsHeaderExpansionOnDisappear = true
+                        return
+                    }
                     self.controllerNode.resetHeaderExpansion()
                 }
             } else {
@@ -7417,9 +7555,28 @@ public final class PeerInfoScreenImpl: ViewController, PeerInfoScreen, KeyShortc
         super.present(controller, in: context, with: arguments, blockInteraction: blockInteraction, completion: completion)
     }
     
+    override public func viewDidDisappear(_ animated: Bool) {
+        super.viewDidDisappear(animated)
+        
+        if self.resetsHeaderExpansionOnDisappear {
+            self.resetsHeaderExpansionOnDisappear = false
+            if self.parent == nil {
+                self.controllerNode.resetHeaderExpansion()
+            }
+        }
+        // MARK: NAGRAM — the settings controller instance is reused when pushed from the chat list header; drop its search once it has left the navigation stack.
+        if self.isSettings, !(self.parent is TabBarController) {
+            let isInNavigationStack = (self.navigationController as? NavigationController)?.viewControllers.contains(where: { $0 === self }) ?? false
+            if !isInNavigationStack {
+                self.controllerNode.deactivateSearch()
+            }
+        }
+    }
+    
     override public func viewWillDisappear(_ animated: Bool) {
         super.viewWillDisappear(animated)
 
+        self.controllerNode.paneContainerNode.finishEditingProfileTabs() // MARK: NAGRAM
         self.controllerNode.logoutConfirmationDisposable.set(nil)
         
         self.dismissAllTooltips()
@@ -7427,18 +7584,6 @@ public final class PeerInfoScreenImpl: ViewController, PeerInfoScreen, KeyShortc
         if let emojiStatusSelectionController = self.controllerNode.emojiStatusSelectionController {
             self.controllerNode.emojiStatusSelectionController = nil
             emojiStatusSelectionController.dismiss()
-        }
-    }
-    
-    // MARK: NAGRAM — the settings controller instance is reused when pushed from the chat list header; drop its search once it has left the navigation stack.
-    override public func viewDidDisappear(_ animated: Bool) {
-        super.viewDidDisappear(animated)
-        
-        if self.isSettings, !(self.parent is TabBarController) {
-            let isInNavigationStack = (self.navigationController as? NavigationController)?.viewControllers.contains(where: { $0 === self }) ?? false
-            if !isInNavigationStack {
-                self.controllerNode.deactivateSearch()
-            }
         }
     }
     
@@ -7472,6 +7617,13 @@ public final class PeerInfoScreenImpl: ViewController, PeerInfoScreen, KeyShortc
         })
     }
     
+    /// A member's profile, opened from this screen: on the main actor, so today's kinds are pushed in this turn.
+    func openMemberPeerInfo(peer: EnginePeer, mode: PeerInfoControllerMode) {
+        self.context.sharedContext.pushPeerInfoController(context: self.context, peer: peer, mode: mode, source: self, push: { [weak self] infoController in
+            (self?.navigationController as? NavigationController)?.pushViewController(infoController)
+        })
+    }
+
     static func openPeer(context: AccountContext, peerId: EnginePeer.Id, navigation: ChatControllerInteractionNavigateToPeer, navigationController: NavigationController) {
         let _ = (context.engine.data.get(TelegramEngine.EngineData.Item.Peer.Peer(id: peerId))
         |> deliverOnMainQueue).startStandalone(next: { peer in
@@ -7485,8 +7637,11 @@ public final class PeerInfoScreenImpl: ViewController, PeerInfoScreen, KeyShortc
                 context.sharedContext.navigateToChatController(NavigateToChatControllerParams(navigationController: navigationController, context: context, chatLocation: .peer(peer), subject: subject, keepStack: .always, peekData: peekData))
             case .info:
                 if peer.restrictionText(platform: "ios", contentSettings: context.currentContentSettings.with { $0 }) == nil {
-                    if let infoController = context.sharedContext.makePeerInfoController(context: context, updatedPresentationData: nil, peer: peer, mode: .generic, avatarInitiallyExpanded: false, fromChat: false, requestsContext: nil) {
-                        navigationController.pushViewController(infoController)
+                    // A strong capture, as the enclosing closure's: the task lives only until the local read finishes.
+                    Task { @MainActor in
+                        context.sharedContext.pushPeerInfoController(context: context, peer: peer, push: { infoController in
+                            navigationController.pushViewController(infoController)
+                        })
                     }
                 }
             case let .withBotStartPayload(startPayload):
@@ -7501,178 +7656,9 @@ public final class PeerInfoScreenImpl: ViewController, PeerInfoScreen, KeyShortc
     
     // MARK: NAGRAM — 最近会话返回菜单
     public static func displayNagramRecentChatsMenu(context: AccountContext, parentController: ViewController, sourceView: UIView, navigationController: NavigationController, gesture: ContextGesture, useBackAnimation: Bool, excludePeerId: EnginePeer.Id?, fallback: @escaping () -> Void) {
-        guard NagramSettings.shared.recentChatsEnabled else {
-            fallback()
-            return
-        }
-        
-        let peerIds = Array(NagramSettings.shared.recentChatIds(accountPeerId: context.account.peerId.toInt64()).map(EnginePeer.Id.init).filter { peerId in
-            if let excludePeerId {
-                return peerId != excludePeerId
-            }
-            return true
-        }.prefix(25))
-        guard !peerIds.isEmpty else {
-            fallback()
-            return
-        }
-        
-        let peerMap = EngineDataMap(
-            Set(peerIds).map(TelegramEngine.EngineData.Item.Peer.Peer.init)
-        )
-        let _ = (context.engine.data.get(
-            peerMap
-        )
-        |> deliverOnMainQueue).startStandalone(next: { [weak parentController, weak sourceView, weak navigationController] peerMap in
-            guard let parentController, let sourceView else {
-                return
-            }
-            
-            let presentationData = context.sharedContext.currentPresentationData.with { $0 }
-            let avatarSize = CGSize(width: 28.0, height: 28.0)
-            var items: [ContextMenuItem] = []
-            
-            for peerId in peerIds {
-                guard let maybePeer = peerMap[peerId], let peer = maybePeer else {
-                    continue
-                }
-                
-                let isSavedMessages = peer.id == context.account.peerId
-                let title: String
-                let iconSource: ContextMenuActionItemIconSource?
-                if isSavedMessages {
-                    title = presentationData.strings.DialogList_SavedMessages
-                    iconSource = nil
-                } else {
-                    title = peer.displayTitle(strings: presentationData.strings, displayOrder: presentationData.nameDisplayOrder)
-                    iconSource = ContextMenuActionItemIconSource(size: avatarSize, signal: peerAvatarCompleteImage(account: context.account, peer: peer, size: avatarSize))
-                }
-                
-                items.append(.action(ContextMenuActionItem(text: title, icon: { _ in
-                    if isSavedMessages {
-                        return generateAvatarImage(size: avatarSize, icon: savedMessagesIcon, iconScale: 0.5, color: .blue)
-                    }
-                    return nil
-                }, iconSource: iconSource, action: { _, f in
-                    f(.default)
-                    
-                    guard let navigationController else {
-                        return
-                    }
-                    
-                    context.sharedContext.navigateToChatController(NavigateToChatControllerParams(
-                        navigationController: navigationController,
-                        context: context,
-                        chatLocation: .peer(peer),
-                        useBackAnimation: useBackAnimation,
-                        animated: true
-                    ))
-                })))
-            }
-            
-            if items.isEmpty {
-                fallback()
-                return
-            }
-            
-            let contextController = makeContextController(presentationData: presentationData, source: .reference(PeerInfoControllerContextReferenceContentSource(controller: parentController, sourceView: sourceView, insets: UIEdgeInsets(), contentInsets: UIEdgeInsets(top: 0.0, left: -15.0, bottom: 0.0, right: -15.0))), items: .single(ContextController.Items(content: .list(items))), gesture: gesture)
-            parentController.presentInGlobalOverlay(contextController)
-        })
+        PeerInfoChatMenus.displayNagramRecentChatsMenu(context: context, parentController: parentController, sourceView: sourceView, navigationController: navigationController, gesture: gesture, useBackAnimation: useBackAnimation, excludePeerId: excludePeerId, fallback: fallback)
     }
-    
-    public static func displayChatNavigationMenu(context: AccountContext, chatNavigationStack: [ChatNavigationStackItem], nextFolderId: Int32?, parentController: ViewController, backButtonView: UIView, navigationController: NavigationController, gesture: ContextGesture) {
-        let peerMap = EngineDataMap(
-            Set(chatNavigationStack.map(\.peerId)).map(TelegramEngine.EngineData.Item.Peer.Peer.init)
-        )
-        let threadDataMap = EngineDataMap(
-            Set(chatNavigationStack.filter { $0.threadId != nil }).map { TelegramEngine.EngineData.Item.Peer.ThreadData(id: $0.peerId, threadId: $0.threadId!) }
-        )
-        let _ = (context.engine.data.get(
-            peerMap,
-            threadDataMap
-        )
-        |> deliverOnMainQueue).startStandalone(next: { [weak parentController, weak backButtonView, weak navigationController] peerMap, threadDataMap in
-            guard let parentController, let backButtonView else {
-                return
-            }
-            
-            let presentationData = context.sharedContext.currentPresentationData.with { $0 }
-            
-            let avatarSize = CGSize(width: 28.0, height: 28.0)
-            
-            var items: [ContextMenuItem] = []
-            
-            items.append(.action(ContextMenuActionItem(text: presentationData.strings.Navigation_AllChats, icon: { theme in
-                return generateTintedImage(image: UIImage(bundleImageName: "Chat/Context Menu/Chats"), color: theme.contextMenu.primaryColor)
-            }, action: { _, f in
-                f(.default)
-                
-                if let controller = navigationController?.viewControllers.first as? TabBarController, let chatListController = controller.currentController as? ChatListControllerImpl {
-                    chatListController.setInlineChatList(location: nil)
-                }
-                navigationController?.popToRoot(animated: true)
-            })))
-            
-            for item in chatNavigationStack {
-                guard let maybeItemPeer = peerMap[item.peerId], let itemPeer = maybeItemPeer else {
-                    continue
-                }
-                
-                let title: String
-                let iconSource: ContextMenuActionItemIconSource?
-                if let threadId = item.threadId {
-                    guard let maybeThreadData = threadDataMap[TelegramEngine.EngineData.Item.Peer.ThreadData.Key(id: item.peerId, threadId: threadId)], let threadData = maybeThreadData else {
-                        continue
-                    }
-                    title = threadData.info.title
-                    iconSource = nil
-                } else {
-                    if itemPeer.id == context.account.peerId {
-                        title = presentationData.strings.DialogList_SavedMessages
-                        iconSource = nil
-                    } else {
-                        title = itemPeer.displayTitle(strings: presentationData.strings, displayOrder: presentationData.nameDisplayOrder)
-                        iconSource = ContextMenuActionItemIconSource(size: avatarSize, signal: peerAvatarCompleteImage(account: context.account, peer: itemPeer, size: avatarSize))
-                    }
-                }
-                
-                let isSavedMessages = itemPeer.id == context.account.peerId
-                
-                items.append(.action(ContextMenuActionItem(text: title, icon: { _ in
-                    if isSavedMessages {
-                        return generateAvatarImage(size: avatarSize, icon: savedMessagesIcon, iconScale: 0.5, color: .blue)
-                    }
-                    return nil
-                }, iconSource: iconSource, action: { _, f in
-                    f(.default)
-                    
-                    guard let navigationController = navigationController else {
-                        return
-                    }
-                    
-                    var updatedChatNavigationStack = chatNavigationStack
-                    if let index = updatedChatNavigationStack.firstIndex(of: item) {
-                        updatedChatNavigationStack.removeSubrange(0 ..< (index + 1))
-                    }
-                    
-                    let navigateChatLocation: NavigateToChatControllerParams.Location
-                    if let threadId = item.threadId {
-                        navigateChatLocation = .replyThread(ChatReplyThreadMessage(
-                            peerId: item.peerId, threadId: threadId, channelMessageId: nil, isChannelPost: false, isForumPost: true, isMonoforumPost: false,maxMessage: nil, maxReadIncomingMessageId: nil, maxReadOutgoingMessageId: nil, unreadCount: 0, initialFilledHoles: IndexSet(), initialAnchor: .automatic, isNotAvailable: false
-                        ))
-                    } else {
-                        navigateChatLocation = .peer(itemPeer)
-                    }
 
-                    context.sharedContext.navigateToChatController(NavigateToChatControllerParams(navigationController: navigationController, context: context, chatLocation: navigateChatLocation, useBackAnimation: true, animated: true, chatListFilter: nextFolderId, chatNavigationStack: updatedChatNavigationStack, completion: { _ in
-                    }))
-                })))
-            }
-            let contextController = makeContextController(presentationData: presentationData, source: .reference(PeerInfoControllerContextReferenceContentSource(controller: parentController, sourceView: backButtonView, insets: UIEdgeInsets(), contentInsets: UIEdgeInsets(top: 0.0, left: -15.0, bottom: 0.0, right: -15.0))), items: .single(ContextController.Items(content: .list(items))), gesture: gesture)
-            parentController.presentInGlobalOverlay(contextController)
-        })
-    }
-    
     override public func viewDidAppear(_ animated: Bool) {
         super.viewDidAppear(animated)
         
@@ -7680,48 +7666,9 @@ public final class PeerInfoScreenImpl: ViewController, PeerInfoScreen, KeyShortc
             self?.didAppear = true
         }
         
-        // MARK: NAGRAM — long-pressing Back offers recent chats, then the chat navigation stack.
-        var chatNavigationStack: [ChatNavigationStackItem] = []
-        if !self.isSettings, let summary = self.customNavigationDataSummary as? ChatControllerNavigationDataSummary {
-            chatNavigationStack = summary.peerNavigationItems.filter({ $0 != ChatNavigationStackItem(peerId: self.peerId, threadId: self.chatLocation.threadId) })
-        }
-        
-        let hasNagramRecentChats = NagramSettings.shared.recentChatsEnabled && !NagramSettings.shared.recentChatIds(accountPeerId: self.context.account.peerId.toInt64(), limit: 1).isEmpty
-        if !chatNavigationStack.isEmpty || hasNagramRecentChats {
-            self.navigationBar?.backButtonContextAction = { [weak self] sourceView, gesture in
-                guard let strongSelf = self, let navigationController = strongSelf.navigationController as? NavigationController else {
-                    gesture.cancel()
-                    return
-                }
-                
-                let fallback = {
-                    if chatNavigationStack.isEmpty {
-                        gesture.cancel()
-                    } else {
-                        PeerInfoScreenImpl.displayChatNavigationMenu(
-                            context: strongSelf.context,
-                            chatNavigationStack: chatNavigationStack,
-                            nextFolderId: nil,
-                            parentController: strongSelf,
-                            backButtonView: sourceView,
-                            navigationController: navigationController,
-                            gesture: gesture
-                        )
-                    }
-                }
-                PeerInfoScreenImpl.displayNagramRecentChatsMenu(
-                    context: strongSelf.context,
-                    parentController: strongSelf,
-                    sourceView: sourceView,
-                    navigationController: navigationController,
-                    gesture: gesture,
-                    useBackAnimation: true,
-                    excludePeerId: strongSelf.peerId,
-                    fallback: fallback
-                )
-            }
-        }
-        
+        // MARK: NAGRAM
+        PeerInfoChatMenus.installProfileBackMenu(context: self.context, controller: self, peerId: self.peerId, currentChat: self.isSettings ? nil : ChatNavigationStackItem(peerId: self.peerId, threadId: self.chatLocation.threadId))
+
         self.controllerNode.refreshHasPersonalChannelsIfNeeded()
         self.controllerNode.initialExpandPanes = false
         
@@ -7916,80 +7863,16 @@ public final class PeerInfoScreenImpl: ViewController, PeerInfoScreen, KeyShortc
         self.controllerNode.deactivateSearch()
     }
     
-    public static func openSavedMessagesMoreMenu(context: AccountContext, sourceController: ViewController, isViewingAsTopics: Bool, sourceView: UIView, gesture: ContextGesture?) {
-        let _ = (context.engine.data.get(TelegramEngine.EngineData.Item.Peer.Peer(id: context.account.peerId))
-        |> deliverOnMainQueue).startStandalone(next: { [sourceController] peer in
-            guard let peer else {
-                return
+    /// Over the expanded photo a horizontal swipe pages between the photos: it does not switch tabs (the Settings
+    /// tab).
+    override public func tabBarSwipeAllowedDirections(at point: CGPoint) -> InteractiveTransitionGestureRecognizerDirections {
+        if self.isNodeLoaded, self.controllerNode.headerNode.isAvatarExpanded {
+            let listView = self.controllerNode.headerNode.avatarListNode.listContainerNode.view
+            if listView.bounds.contains(self.view.convert(point, to: listView)) {
+                return []
             }
-            
-            let strings = context.sharedContext.currentPresentationData.with { $0 }.strings
-            
-            var items: [ContextMenuItem] = []
-            
-            items.append(.action(ContextMenuActionItem(text: strings.Chat_SavedMessagesModeMenu_ViewAsChats, icon: { theme in
-                if !isViewingAsTopics {
-                    return generateTintedImage(image: UIImage(bundleImageName: "Chat/Context Menu/Check"), color: .clear)
-                }
-                return generateTintedImage(image: UIImage(bundleImageName: "Chat/Context Menu/Check"), color: theme.contextMenu.primaryColor)
-            }, iconPosition: .left, action: { [weak sourceController] _, a in
-                a(.default)
-                
-                guard let sourceController = sourceController, let navigationController = sourceController.navigationController as? NavigationController else {
-                    return
-                }
-                
-                context.engine.peers.updateSavedMessagesViewAsTopics(value: true)
-                
-                if let infoController = navigationController.viewControllers.first(where: { c in
-                    if let c = c as? PeerInfoScreenImpl, case .peer(context.account.peerId) = c.chatLocation {
-                        return true
-                    }
-                    return false
-                }) {
-                    let _ = navigationController.popToViewController(infoController, animated: false)
-                } else {
-                    if let infoController = context.sharedContext.makePeerInfoController(context: context, updatedPresentationData: nil, peer: peer, mode: .generic, avatarInitiallyExpanded: false, fromChat: false, requestsContext: nil) {
-                        navigationController.replaceController(sourceController, with: infoController, animated: false)
-                    }
-                }
-            })))
-            items.append(.action(ContextMenuActionItem(text: strings.Chat_SavedMessagesModeMenu_ViewAsMessages, icon: { theme in
-                if isViewingAsTopics {
-                    return generateTintedImage(image: UIImage(bundleImageName: "Chat/Context Menu/Check"), color: .clear)
-                }
-                return generateTintedImage(image: UIImage(bundleImageName: "Chat/Context Menu/Check"), color: theme.contextMenu.primaryColor)
-            }, iconPosition: .left, action: { [weak sourceController] _, a in
-                a(.default)
-                
-                guard let sourceController = sourceController, let navigationController = sourceController.navigationController as? NavigationController else {
-                    return
-                }
-                
-                if let chatController = navigationController.viewControllers.first(where: { c in
-                    if let c = c as? ChatController, case .peer(context.account.peerId) = c.chatLocation {
-                        return true
-                    }
-                    return false
-                }) {
-                    let _ = navigationController.popToViewController(chatController, animated: false)
-                } else {
-                    let chatController = context.sharedContext.makeChatController(context: context, chatLocation: .peer(id: context.account.peerId), subject: nil, botStart: nil, mode: .standard(.default), params: nil)
-                    
-                    navigationController.replaceController(sourceController, with: chatController, animated: false)
-                }
-                
-                context.engine.peers.updateSavedMessagesViewAsTopics(value: false)
-            })))
-            
-            let presentationData = context.sharedContext.currentPresentationData.with { $0 }
-            let contextController = makeContextController(presentationData: presentationData, source: .reference(HeaderContextReferenceContentSource(controller: sourceController, sourceView: sourceView)), items: .single(ContextController.Items(content: .list(items))), gesture: gesture)
-            sourceController.presentInGlobalOverlay(contextController)
-        })
-    }
-    
-    public static func preloadBirthdayAnimations(context: AccountContext, birthday: TelegramBirthday) {
-        PeerInfoBirthdayOverlay.preloadBirthdayAnimations(context: context, birthday: birthday)
+        }
+        return super.tabBarSwipeAllowedDirections(at: point)
     }
     
     public func toggleStorySelection(ids: [Int32], isSelected: Bool) {
@@ -8152,6 +8035,30 @@ final class PeerInfoContextReferenceContentSource: ContextReferenceContentSource
     
     func transitionInfo() -> ContextControllerReferenceViewInfo? {
         return ContextControllerReferenceViewInfo(referenceView: self.sourceView, contentAreaInScreenSpace: mainWindowScreenBounds)
+    }
+}
+
+private final class PeerInfoLinkContextReferenceContentSource: ContextReferenceContentSource {
+    private let sourceView: UIView
+    
+    init(sourceView: UIView) {
+        self.sourceView = sourceView
+    }
+    
+    func transitionInfo() -> ContextControllerReferenceViewInfo? {
+        return ContextControllerReferenceViewInfo(referenceView: self.sourceView, contentAreaInScreenSpace: mainWindowScreenBounds)
+    }
+}
+
+private final class PeerInfoLinkContextLocationContentSource: ContextLocationContentSource {
+    private let location: CGPoint
+    
+    init(location: CGPoint) {
+        self.location = location
+    }
+    
+    func transitionInfo() -> ContextControllerLocationViewInfo? {
+        return ContextControllerLocationViewInfo(location: self.location, contentAreaInScreenSpace: mainWindowScreenBounds)
     }
 }
 

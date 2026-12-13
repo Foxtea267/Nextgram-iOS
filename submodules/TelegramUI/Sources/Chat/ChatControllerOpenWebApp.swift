@@ -21,6 +21,7 @@ func openWebAppImpl(
     updatedPresentationData: (initial: PresentationData, signal: Signal<PresentationData, NoError>)?,
     botPeer: EnginePeer,
     chatPeer: EnginePeer?,
+    sensitiveMediaPeerId: EnginePeer.Id? = nil, // MARK: NAGRAM
     threadId: Int64?,
     buttonText: String,
     url: String,
@@ -30,6 +31,7 @@ func openWebAppImpl(
     payload: String?,
     verifyAgeCompletion: ((Int) -> Void)?,
     isOnramp: Bool = false,
+    startAppMode: ResolvedStartAppMode = .generic,
     willOpen: @escaping () -> Void = {},
     opened: @escaping () -> Void = {},
     /// When supplied, the caller renders the loading state itself (an InstantPage V2 button pill
@@ -184,7 +186,7 @@ func openWebAppImpl(
                 }
                 
                 var presentImpl: ((ViewController, Any?) -> Void)?
-                let params = WebAppParameters(source: .menu, peerId: chatPeer?.id ?? botPeer.id, botId: botPeer.id, botName: botName, botVerified: botVerified, botAddress: botPeer.addressName ?? "", appName: hasWebApp ? "" : nil, url: url, queryId: nil, payload: nil, buttonText: buttonText, keepAliveSignal: nil, forceHasSettings: false, fullSize: fullSize, isFullscreen: isFullscreen, appSettings: appSettings, isOnramp: isOnramp)
+                let params = WebAppParameters(source: .menu, peerId: chatPeer?.id ?? botPeer.id, sensitiveMediaPeerId: sensitiveMediaPeerId, botId: botPeer.id, botName: botName, botVerified: botVerified, botAddress: botPeer.addressName ?? "", appName: hasWebApp ? "" : nil, url: url, queryId: nil, payload: nil, buttonText: buttonText, keepAliveSignal: nil, forceHasSettings: false, fullSize: fullSize, isFullscreen: isFullscreen, appSettings: appSettings, isOnramp: isOnramp) // MARK: NAGRAM
                 
                 let controller = standaloneWebAppController(context: context, updatedPresentationData: updatedPresentationData, params: params, threadId: threadId, openUrl: { [weak parentController] url, concealed, forceUpdate, commit in
                     ChatControllerImpl.botOpenUrl(context: context, peerId: chatPeer?.id ?? botPeer.id, controller: parentController as? ChatControllerImpl, url: url, concealed: concealed, forceUpdate: forceUpdate, present: { c, a in
@@ -272,7 +274,7 @@ func openWebAppImpl(
                     webViewSource = .generic
                 }
                 if url.isEmpty {
-                    webViewSignal = context.engine.messages.requestMainWebView(peerId: chatPeer?.id ?? botId, botId: botId, source: webViewSource, themeParams: generateWebAppThemeParams(presentationData.theme))
+                    webViewSignal = context.engine.messages.requestMainWebView(peerId: chatPeer?.id ?? botId, botId: botId, source: webViewSource, themeParams: generateWebAppThemeParams(presentationData.theme), compact: startAppMode == .compact, fullscreen: startAppMode == .fullscreen)
                 } else {
                     webViewSignal = context.engine.messages.requestSimpleWebView(botId: botId, url: url, source: webViewSource, themeParams: generateWebAppThemeParams(presentationData.theme))
                 }
@@ -292,7 +294,7 @@ func openWebAppImpl(
                     } else {
                         source = url.isEmpty ? .generic : .simple
                     }
-                    let params = WebAppParameters(source: source, peerId: chatPeer?.id ?? botId, botId: botId, botName: botName, botVerified: botVerified, botAddress: botPeer.addressName ?? "", appName: "", url: result.url, queryId: nil, payload: payload, buttonText: buttonText, keepAliveSignal: nil, forceHasSettings: false, fullSize: result.flags.contains(.fullSize), isFullscreen: result.flags.contains(.fullScreen), sameOrigin: result.flags.contains(.sameOrigin), appSettings: appSettings, isOnramp: isOnramp)
+                    let params = WebAppParameters(source: source, peerId: chatPeer?.id ?? botId, sensitiveMediaPeerId: sensitiveMediaPeerId, botId: botId, botName: botName, botVerified: botVerified, botAddress: botPeer.addressName ?? "", appName: "", url: result.url, queryId: nil, payload: payload, buttonText: buttonText, keepAliveSignal: nil, forceHasSettings: false, fullSize: result.flags.contains(.fullSize), isFullscreen: result.flags.contains(.fullScreen), sameOrigin: result.flags.contains(.sameOrigin), appSettings: appSettings, isOnramp: isOnramp) // MARK: NAGRAM
                     let controller = standaloneWebAppController(context: context, updatedPresentationData: updatedPresentationData, params: params, threadId: threadId, openUrl: { [weak parentController] url, concealed, forceUpdate, commit in
                         ChatControllerImpl.botOpenUrl(context: context, peerId: chatPeer?.id ?? botId, controller: parentController as? ChatControllerImpl, url: url, concealed: concealed, forceUpdate: forceUpdate, present: { c, a in
                             presentImpl?(c, a)
@@ -344,7 +346,7 @@ func openWebAppImpl(
                     }
                     
                     var presentImpl: ((ViewController, Any?) -> Void)?
-                    let params = WebAppParameters(source: .button, peerId: chatPeer?.id ?? botPeer.id, botId: botPeer.id, botName: botName, botVerified: botVerified, botAddress: botPeer.addressName ?? "", appName: hasWebApp ? "" : nil, url: result.url, queryId: result.queryId, payload: nil, buttonText: buttonText, keepAliveSignal: result.keepAliveSignal, forceHasSettings: false, fullSize: result.flags.contains(.fullSize), isFullscreen: result.flags.contains(.fullScreen), sameOrigin: result.flags.contains(.sameOrigin), appSettings: appSettings, isOnramp: isOnramp)
+                    let params = WebAppParameters(source: .button, peerId: chatPeer?.id ?? botPeer.id, sensitiveMediaPeerId: sensitiveMediaPeerId, botId: botPeer.id, botName: botName, botVerified: botVerified, botAddress: botPeer.addressName ?? "", appName: hasWebApp ? "" : nil, url: result.url, queryId: result.queryId, payload: nil, buttonText: buttonText, keepAliveSignal: result.keepAliveSignal, forceHasSettings: false, fullSize: result.flags.contains(.fullSize), isFullscreen: result.flags.contains(.fullScreen), sameOrigin: result.flags.contains(.sameOrigin), appSettings: appSettings, isOnramp: isOnramp) // MARK: NAGRAM
                     let controller = standaloneWebAppController(context: context, updatedPresentationData: updatedPresentationData, params: params, threadId: threadId, openUrl: { [weak parentController] url, concealed, forceUpdate, commit in
                         ChatControllerImpl.botOpenUrl(context: context, peerId: chatPeer?.id ?? botPeer.id, controller: parentController as? ChatControllerImpl, url: url, concealed: concealed, forceUpdate: forceUpdate, present: { c, a in
                             presentImpl?(c, a)
@@ -505,7 +507,7 @@ func openJoinChatWebViewImpl(
                 return
             }
 
-            let params = WebAppParameters(source: .button, peerId: peerId, botId: webView.botPeer.id, botName: botName, botVerified: webView.botPeer.isVerified, botAddress: webView.botPeer.addressName ?? "", appName: nil, url: result.url, queryId: result.queryId ?? webView.queryId, payload: nil, buttonText: "", keepAliveSignal: result.keepAliveSignal, forceHasSettings: false, fullSize: result.flags.contains(.fullSize), isFullscreen: result.flags.contains(.fullScreen), sameOrigin: result.flags.contains(.sameOrigin))
+            let params = WebAppParameters(source: .button, peerId: peerId, sensitiveMediaPeerId: (parentController as? ChatControllerImpl)?.chatLocation.peerId, botId: webView.botPeer.id, botName: botName, botVerified: webView.botPeer.isVerified, botAddress: webView.botPeer.addressName ?? "", appName: nil, url: result.url, queryId: result.queryId ?? webView.queryId, payload: nil, buttonText: "", keepAliveSignal: result.keepAliveSignal, forceHasSettings: false, fullSize: result.flags.contains(.fullSize), isFullscreen: result.flags.contains(.fullScreen), sameOrigin: result.flags.contains(.sameOrigin)) // MARK: NAGRAM
 
             let decisionDisposable = MetaDisposable()
             let webAppControllerHolder = JoinChatWebViewControllerHolder()
@@ -616,6 +618,7 @@ public extension ChatControllerImpl {
             updatedPresentationData: self.updatedPresentationData,
             botPeer: EnginePeer(peer),
             chatPeer: EnginePeer(peer),
+            sensitiveMediaPeerId: self.chatLocation.peerId, // MARK: NAGRAM
             threadId: self.chatLocation.threadId,
             buttonText: buttonText,
             url: url,
@@ -688,8 +691,11 @@ public extension ChatControllerImpl {
                 context.sharedContext.navigateToChatController(NavigateToChatControllerParams(navigationController: navigationController, context: context, chatLocation: .peer(peer), subject: subject, keepStack: .always, peekData: peekData))
             case .info:
                 if peer.restrictionText(platform: "ios", contentSettings: context.currentContentSettings.with { $0 }) == nil {
-                    if let infoController = context.sharedContext.makePeerInfoController(context: context, updatedPresentationData: nil, peer: peer, mode: .generic, avatarInitiallyExpanded: false, fromChat: false, requestsContext: nil) {
-                        navigationController.pushViewController(infoController)
+                    // A strong capture, as the enclosing closure's: the task lives only until the local read finishes.
+                    Task { @MainActor in
+                        context.sharedContext.pushPeerInfoController(context: context, peer: peer, push: { infoController in
+                            navigationController.pushViewController(infoController)
+                        })
                     }
                 }
             case let .withBotStartPayload(startPayload):
@@ -733,10 +739,10 @@ public extension ChatControllerImpl {
     }
     
     func presentBotApp(botApp: BotApp?, botPeer: EnginePeer, payload: String?, mode: ResolvedStartAppMode, concealed: Bool = false, commit: @escaping () -> Void = {}) {
-        ChatControllerImpl.presentBotApp(context: self.context, parentController: self, botApp: botApp, botPeer: botPeer, payload: payload, mode: mode, concealed: concealed, commit: commit)
+        ChatControllerImpl.presentBotApp(context: self.context, parentController: self, sensitiveMediaPeerId: self.chatLocation.peerId, botApp: botApp, botPeer: botPeer, payload: payload, mode: mode, concealed: concealed, commit: commit) // MARK: NAGRAM
     }
     
-    internal static func presentBotApp(context: AccountContext, parentController: ViewController, botApp: BotApp?, botPeer: EnginePeer, payload: String?, mode: ResolvedStartAppMode, isOnramp: Bool = false, willOpen: @escaping () -> Void = {}, opened: @escaping () -> Void = {}, concealed: Bool = false, commit: @escaping () -> Void = {}) {
+    internal static func presentBotApp(context: AccountContext, parentController: ViewController, sensitiveMediaPeerId: EnginePeer.Id? = nil, botApp: BotApp?, botPeer: EnginePeer, payload: String?, mode: ResolvedStartAppMode, isOnramp: Bool = false, willOpen: @escaping () -> Void = {}, opened: @escaping () -> Void = {}, concealed: Bool = false, commit: @escaping () -> Void = {}) { // MARK: NAGRAM
         let chatController = parentController as? ChatControllerImpl
         let peerId: EnginePeer.Id
         let threadId = chatController?.chatLocation.threadId
@@ -813,7 +819,7 @@ public extension ChatControllerImpl {
                     updateProgress()
                 })
                 |> deliverOnMainQueue).startStandalone(next: { [weak parentController, weak chatController] result in
-                    let params = WebAppParameters(source: .generic, peerId: peerId, botId: botPeer.id, botName: botApp.title, botVerified: botPeer.isVerified, botAddress: botPeer.addressName ?? "", appName: botApp.shortName, url: result.url, queryId: 0, payload: payload, buttonText: "", keepAliveSignal: nil, forceHasSettings: botApp.flags.contains(.hasSettings), fullSize: result.flags.contains(.fullSize), isFullscreen: result.flags.contains(.fullScreen), sameOrigin: result.flags.contains(.sameOrigin), appSettings: appSettings, isOnramp: isOnramp)
+                    let params = WebAppParameters(source: .generic, peerId: peerId, sensitiveMediaPeerId: sensitiveMediaPeerId, botId: botPeer.id, botName: botApp.title, botVerified: botPeer.isVerified, botAddress: botPeer.addressName ?? "", appName: botApp.shortName, url: result.url, queryId: 0, payload: payload, buttonText: "", keepAliveSignal: nil, forceHasSettings: botApp.flags.contains(.hasSettings), fullSize: result.flags.contains(.fullSize), isFullscreen: result.flags.contains(.fullScreen), sameOrigin: result.flags.contains(.sameOrigin), appSettings: appSettings, isOnramp: isOnramp) // MARK: NAGRAM
                     var presentImpl: ((ViewController, Any?) -> Void)?
                     let controller = standaloneWebAppController(context: context, updatedPresentationData: updatedPresentationData, params: params, threadId: threadId, openUrl: { url, concealed, forceUpdate, commit in
                         ChatControllerImpl.botOpenUrl(context: context, peerId: peerId, controller: chatController, url: url, concealed: concealed, forceUpdate: forceUpdate, present: { c, a in
@@ -918,13 +924,22 @@ public extension ChatControllerImpl {
                 }
             })
         } else {
+            // The Main Mini App reports the chat the link was opened in, as a Direct Link App does
+            // above (`requestAppWebView(peerId:)`): the server derives the init data's `chat_type` and
+            // `chat_instance` from it. With no chat (or a secret chat, which has no input peer) the
+            // bot itself is sent.
+            var chatPeer: EnginePeer?
+            if let chatController, let peer = chatController.presentationInterfaceState.renderedPeer?.peer, peer.id == peerId, !(peer is TelegramSecretChat) {
+                chatPeer = EnginePeer(peer)
+            }
             openWebAppImpl(
                 context: context,
                 parentController: parentController,
                 updatedPresentationData: updatedPresentationData,
                 botPeer: botPeer,
-                chatPeer: nil,
-                threadId: nil,
+                chatPeer: chatPeer,
+                sensitiveMediaPeerId: sensitiveMediaPeerId, // MARK: NAGRAM
+                threadId: chatPeer != nil ? threadId : nil,
                 buttonText: "",
                 url: "",
                 simple: true,
@@ -933,6 +948,7 @@ public extension ChatControllerImpl {
                 payload: payload,
                 verifyAgeCompletion: nil,
                 isOnramp: isOnramp,
+                startAppMode: mode,
                 willOpen: willOpen,
                 opened: opened
             )

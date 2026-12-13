@@ -124,6 +124,24 @@ public enum NagramRoundVideoCamera: String {
     case back
 }
 
+public enum NagramSensitiveMediaBackend: String, CaseIterable {
+    case apple
+    case coreML
+}
+
+public enum NagramSensitiveMediaScope: String, CaseIterable {
+    case privateChats
+    case groups
+    case channels
+    case savedMessages
+    case archivedChats
+}
+
+public enum NagramSensitiveMediaContentType: String, CaseIterable {
+    case instantView
+    case stories
+}
+
 /// 系统设置页可隐藏的条目，按设置页分区顺序排列。Nagram 入口不在其中，以免隐藏后无法再进入。
 public enum NagramSettingsPageItem: String, CaseIterable, Hashable {
     case emojiStatus
@@ -180,6 +198,12 @@ public enum NagramGroupProfileSettingItem: String, CaseIterable, Hashable {
     case other
 }
 
+public enum NagramChineseScriptMode: String, CaseIterable {
+    case off
+    case simplified
+    case traditional
+}
+
 public enum NagramTranslationProvider: String, CaseIterable {
     case telegram
     case google
@@ -223,6 +247,11 @@ public final class NagramSettings {
     public static let recentStickerLimitOptions: [Int32] = [20, 30, 40, 50, 60, 80, 100, 120, 150, 200]
     public static let videoSeekIntervalOptions: [Int32] = [5, 10, 15, 30, 60]
     public static let messageDoubleTapSameAsUnified = "sameAsUnified"
+    public static let chineseScriptModeKey = "nagram.chineseScriptMode"
+    public static let chatListRowSizeKey = "nagram.chatListRowSize"
+    public static let legacyChatListCompactKey = "nagram.chatListCompact"
+    public static let showAppBadgeKey = "nagram.showAppBadge"
+    public static let chatListMessagePreviewStyleKey = "nagram.chatListMessagePreviewStyle"
 
     public static func isICloudSyncEnabled(defaults: UserDefaults = NagramDemoMode.userDefaults) -> Bool {
         return NagramSettingsCloudSync.isEnabled(defaults: defaults)
@@ -361,12 +390,6 @@ public final class NagramSettings {
     public var disableTypingStatus: Bool
     @NagramDefault("nagram.disableOnlineStatus", false)
     public var disableOnlineStatus: Bool
-    /// 新增联系人时，默认不把自己的手机号加入对方可见的隐私例外。
-    @NagramDefault("nagram.disableContactPhoneSharingByDefault", false)
-    public var disableContactPhoneSharingByDefault: Bool
-    /// 新增联系人时，默认不同时写入 iOS 通讯录。
-    @NagramDefault("nagram.disableContactSyncToPhoneByDefault", false)
-    public var disableContactSyncToPhoneByDefault: Bool
 
     public var suppressReadReceipts: Bool {
         return self.ghostModeEnabled || self.disableReadReceipts
@@ -393,9 +416,56 @@ public final class NagramSettings {
     }
 
     // MARK: 敏感内容
-    /// 自动显示受限媒体；仅跳过确认弹窗，不绕过年龄验证
-    @NagramDefault("nagram.skipSensitiveContentWarning", false)
-    public var skipSensitiveContentWarning: Bool
+    /// 沿用旧键，保留用户已有的本地和 iCloud 设置。
+    public static let autoShowMaskedContentKey = "nagram.skipSensitiveContentWarning"
+    @NagramDefault(NagramSettings.autoShowMaskedContentKey, false)
+    public var autoShowMaskedContent: Bool
+
+    public static let maskSensitiveMediaKey = "nagram.maskSensitiveMedia"
+    @NagramDefault(NagramSettings.maskSensitiveMediaKey, false)
+    public var maskSensitiveMedia: Bool
+
+    static let sensitiveMediaBackendKey = "nagram.sensitiveMediaBackend"
+    @NagramDefault(NagramSettings.sensitiveMediaBackendKey, NagramSensitiveMediaBackend.apple.rawValue)
+    private var sensitiveMediaBackendValue: String
+
+    public var sensitiveMediaBackend: NagramSensitiveMediaBackend {
+        get { NagramSensitiveMediaBackend(rawValue: self.sensitiveMediaBackendValue) ?? .apple }
+        set { self.sensitiveMediaBackendValue = newValue.rawValue }
+    }
+
+    static let sensitiveMediaScopesKey = "nagram.sensitiveMediaScopes"
+    @NagramDefault(NagramSettings.sensitiveMediaScopesKey, NagramSensitiveMediaScope.allCases.map(\.rawValue))
+    private var sensitiveMediaScopeValues: [String]
+
+    public var sensitiveMediaScopes: Set<NagramSensitiveMediaScope> {
+        get { Set(self.sensitiveMediaScopeValues.compactMap(NagramSensitiveMediaScope.init(rawValue:))) }
+        set {
+            // Preserve the old content-type default before the two selections start changing independently.
+            if NagramDemoMode.userDefaults.object(forKey: Self.sensitiveMediaContentTypesKey) == nil {
+                self.sensitiveMediaContentTypes = self.legacySensitiveMediaContentTypes
+            }
+            self.sensitiveMediaScopeValues = NagramSensitiveMediaScope.allCases.filter(newValue.contains).map(\.rawValue)
+        }
+    }
+
+    static let sensitiveMediaContentTypesKey = "nagram.sensitiveMediaContentTypes"
+    private var legacySensitiveMediaContentTypes: Set<NagramSensitiveMediaContentType> {
+        return self.sensitiveMediaScopes.isEmpty ? [] : Set(NagramSensitiveMediaContentType.allCases)
+    }
+
+    public var sensitiveMediaContentTypes: Set<NagramSensitiveMediaContentType> {
+        get {
+            if let values = NagramDemoMode.userDefaults.stringArray(forKey: Self.sensitiveMediaContentTypesKey) {
+                return Set(values.compactMap(NagramSensitiveMediaContentType.init(rawValue:)))
+            }
+            return self.legacySensitiveMediaContentTypes
+        }
+        set {
+            let values = NagramSensitiveMediaContentType.allCases.filter(newValue.contains).map(\.rawValue)
+            NagramSettingsCloudSync.shared.set(values, forKey: Self.sensitiveMediaContentTypesKey)
+        }
+    }
 
     /// Ignore client-side iOS channel and message restriction markers.
     @NagramDefault("nagram.ignoreContentRestrictions", false)
@@ -436,6 +506,12 @@ public final class NagramSettings {
     /// 隐藏语音录制按钮
     @NagramDefault("nagram.hideRecordingButton", false)
     public var hideRecordingButton: Bool
+    /// 隐藏群组输入框的「/」命令按钮
+    @NagramDefault("nagram.hideGroupCommandButton", false)
+    public var hideGroupCommandButton: Bool
+    /// 隐藏私聊输入框的礼物按钮
+    @NagramDefault("nagram.hidePrivateChatGiftButton", false)
+    public var hidePrivateChatGiftButton: Bool
     /// 消息时间戳显示秒
     @NagramDefault("nagram.secondsInMessages", false)
     public var secondsInMessages: Bool
@@ -473,6 +549,9 @@ public final class NagramSettings {
     /// 在气泡时间后显示消息 ID（仅群组、超级群组和频道，与 Android Nagram 一致）
     @NagramDefault("nagram.showMessageId", false)
     public var showMessageId: Bool
+    /// 在本机转换收发消息气泡里的中文字体，默认沿用原文。
+    @NagramDefault(NagramSettings.chineseScriptModeKey, NagramChineseScriptMode.off.rawValue)
+    public var chineseScriptMode: String
     /// 隐藏频道底部面板按钮
     @NagramDefault("nagram.hideChannelBottomButton", false)
     public var hideChannelBottomButton: Bool
@@ -546,6 +625,9 @@ public final class NagramSettings {
     public var globalHeaderBlurEnabled: Bool
     @NagramDefault("nagram.globalHeaderShadeEnabled", false)
     public var globalHeaderShadeEnabled: Bool
+    /// 忽略为单个对话设置的主题和壁纸，对话与资料页改用全局主题和壁纸（默认关 = 原生）
+    @NagramDefault("nagram.ignoreChatThemesAndWallpapers", false)
+    public var ignoreChatThemesAndWallpapers: Bool
 
     // MARK: 波次 3 批 B — UI 中改
     /// 底栏布局完整配置。新逻辑只读写这一份模型。
@@ -670,9 +752,6 @@ public final class NagramSettings {
 
     @NagramDefault("nagram.hideChatListSeparators", false)
     public var hideChatListSeparators: Bool
-
-    @NagramDefault("nagram.hideChatListSwipeDelete", false)
-    public var hideChatListSwipeDelete: Bool
     /// 下拉展示归档后自动进入归档
     @NagramDefault("nagram.openArchiveOnPull", false)
     public var openArchiveOnPull: Bool
@@ -724,6 +803,9 @@ public final class NagramSettings {
     /// 底栏没有设置入口时，隐藏首页顶部补上的设置按钮（默认关）
     @NagramDefault("nagram.hideChatListSettingsButton", false)
     public var hideChatListSettingsButton: Bool
+    /// 隐藏首页顶部的代理按钮（默认关 = 原生）
+    @NagramDefault("nagram.hideChatListProxyButton", false)
+    public var hideChatListProxyButton: Bool
     /// 自定义首页标题；留空 = 原生「聊天」。
     @NagramDefault("nagram.chatListTitle", "")
     public var chatListTitle: String
@@ -736,7 +818,7 @@ public final class NagramSettings {
     @NagramDefault("nagram.localPinnedChatsEnabled", false)
     public var localPinnedChatsEnabled: Bool
     /// 分享面板显示聊天文件夹标签
-    @NagramDefault("nagram.showFoldersInShareSheet", true)
+    @NagramDefault(NagramShareFolderPreference.key, true)
     public var showFoldersInShareSheet: Bool
     @NagramDefault("nagram.chatToolsEnabled", false)
     public var chatToolsEnabled: Bool
@@ -746,11 +828,8 @@ public final class NagramSettings {
     @NagramDefault("nagram.chatListFolderTabDisplayMode", NagramChatListFolderTabDisplayMode.text.rawValue)
     public var chatListFolderTabDisplayMode: String
     /// 对话列表消息预览样式（"three" / "two"）
-    @NagramDefault("nagram.chatListMessagePreviewStyle", NagramChatListMessagePreviewStyle.three.rawValue)
+    @NagramDefault(NagramSettings.chatListMessagePreviewStyleKey, NagramChatListMessagePreviewStyle.three.rawValue)
     public var chatListMessagePreviewStyle: String
-    /// 紧凑对话列表（压缩列表行高）
-    @NagramDefault("nagram.chatListCompact", false)
-    public var chatListCompact: Bool
     /// 点击首页“聊天”标题打开组合筛选面板。
     @NagramDefault("nagram.chatListQuickFiltersEnabled", true)
     public var chatListQuickFiltersEnabled: Bool
@@ -872,6 +951,18 @@ public final class NagramSettings {
     /// 将已启用的自动删除时长显示在聊天头像右下角，不占用输入框。
     @NagramDefault("nagram.chatAutoremoveBadgeEnabled", true)
     public var chatAutoremoveBadgeEnabled: Bool
+    public var chatListRowSize: NagramChatListRowSize {
+        get {
+            let defaults = NagramDemoMode.userDefaults
+            if let value = defaults.string(forKey: Self.chatListRowSizeKey), let size = NagramChatListRowSize(rawValue: value) {
+                return size
+            }
+            return defaults.bool(forKey: Self.legacyChatListCompactKey) ? .compact : .standard
+        }
+        set {
+            NagramSettingsCloudSync.shared.set(newValue.rawValue, forKey: Self.chatListRowSizeKey)
+        }
+    }
     /// 最近会话快捷入口
     @NagramDefault("nagram.recentChatsEnabled", false)
     public var recentChatsEnabled: Bool
@@ -893,6 +984,24 @@ public final class NagramSettings {
 
     @NagramDefault("nagram.profileOpensMutualGroups", false)
     public var profileOpensMutualGroups: Bool
+    /// 资料页显示联系人原始昵称（默认关 = 保持原生）
+    @NagramDefault("nagram.showContactOriginalName", false)
+    public var showContactOriginalName: Bool
+    /// 有用户名时自动通过 t.me 查询原始昵称（默认关）
+    @NagramDefault("nagram.autoFetchContactOriginalName", false)
+    public var autoFetchContactOriginalName: Bool
+    /// 允许通过 Bot 查询原始昵称（默认关）
+    @NagramDefault("nagram.allowBotContactOriginalName", false)
+    public var allowBotContactOriginalName: Bool
+    /// 原始昵称查询 Bot 用户名
+    @NagramDefault("nagram.contactOriginalNameBot", "MissRose_bot")
+    public var contactOriginalNameBot: String
+    /// Bot 查询后自动删除临时消息（默认开）
+    @NagramDefault("nagram.deleteBotContactOriginalNameMessages", true)
+    public var deleteBotContactOriginalNameMessages: Bool
+    /// 本机已确认过首次 Bot 查询提示（不同步）
+    @NagramDefault("nagram.contactOriginalNameBotConfirmed", false)
+    public var contactOriginalNameBotConfirmed: Bool
 
     // MARK: 波次 3 批 C — 底层加速
     /// 上传加速
@@ -1028,9 +1137,16 @@ public final class NagramSettings {
     public var disableChatAvatarStoriesEffective: Bool {
         return self.hideStories || self.disableChatAvatarStories
     }
-    /// 隐藏标签栏上的权限警告
+
+    @NagramDefault(NagramSettings.showAppBadgeKey, true)
+    public var showAppBadge: Bool
+
+    /// 隐藏标签栏和设置列表中的通知、联系人权限警告角标
     @NagramDefault("nagram.hideTabBarPermissionWarnings", false)
     public var hideTabBarPermissionWarnings: Bool
+    /// 隐藏联系人页「已限制访问通讯录」提示条（默认关 = 保持原生）
+    @NagramDefault("nagram.hideContactsLimitedAccessBanner", false)
+    public var hideContactsLimitedAccessBanner: Bool
     /// 资料页显示注册日期（默认关 = 保持原生）
     @NagramDefault("nagram.showRegDate", false)
     public var showRegDate: Bool
@@ -1046,6 +1162,9 @@ public final class NagramSettings {
     /// 设置/资料页隐藏手机号（默认关 = 保持原生）
     @NagramDefault("nagram.hidePhoneInSettings", false)
     public var hidePhoneInSettings: Bool
+
+    @NagramDefault("nagram.privateNewContactDefaults", false)
+    public var privateNewContactDefaults: Bool
 
     @NagramDefault("nagram.mediaMetadataEnabled", true)
     public var mediaMetadataEnabled: Bool
@@ -1101,7 +1220,7 @@ public final class NagramSettings {
         })
     }
 
-    private var visibleGroupProfileSettingItems: Set<NagramGroupProfileSettingItem> {
+    public var visibleGroupProfileSettingItems: Set<NagramGroupProfileSettingItem> {
         return Set(self.groupProfileSettingItems.split(separator: ",").compactMap {
             NagramGroupProfileSettingItem(rawValue: String($0))
         })
@@ -1175,16 +1294,16 @@ public extension NagramSettings {
     }
 
     var chatListMessagePreviewStyleMode: NagramChatListMessagePreviewStyle {
-        if self.chatListCompact {
-            if self.chatListMessagePreviewStyle != NagramChatListMessagePreviewStyle.two.rawValue {
-                self.chatListMessagePreviewStyle = NagramChatListMessagePreviewStyle.two.rawValue
-            }
+        let size = self.chatListRowSize
+        guard size.allowsThreeLinePreview else {
             return .two
         }
-        if NagramDemoMode.userDefaults.object(forKey: "nagram.chatListMessagePreviewStyle") == nil, let legacyValue = NagramDemoMode.userDefaults.string(forKey: "nagram.chatListLines"), let legacyMode = NagramChatListMessagePreviewStyle(rawValue: legacyValue) {
-            return legacyMode
+        let defaults = NagramDemoMode.userDefaults
+        let storedValue = defaults.string(forKey: Self.chatListMessagePreviewStyleKey) ?? defaults.string(forKey: "nagram.chatListLines")
+        if let storedValue, let style = NagramChatListMessagePreviewStyle(rawValue: storedValue) {
+            return style
         }
-        return NagramChatListMessagePreviewStyle(rawValue: self.chatListMessagePreviewStyle) ?? .three
+        return size == .standard ? .three : .two
     }
 
     var deletedMessageIndicatorStyleValue: NagramDeletedMessageIndicatorStyle {
@@ -1243,6 +1362,10 @@ public extension NagramSettings {
             return action
         }
         return self.messageDoubleTapActionValue
+    }
+
+    var chineseScriptModeValue: NagramChineseScriptMode {
+        return NagramChineseScriptMode(rawValue: self.chineseScriptMode) ?? .off
     }
 
     var translationProviderValue: NagramTranslationProvider {
@@ -1323,24 +1446,55 @@ public extension NagramSettings {
     /// 下载分片大小：按加速档位放大（接入 TelegramCore FetchV2）。仿 SG getSGDownloadPartSize。
     func downloadPartSize(default defaultValue: Int64, fileSize: Int64?) -> Int64 {
         let smallFileThreshold: Int64 = 1 * 1024 * 1024
+        guard let fileSize, fileSize > smallFileThreshold else {
+            return defaultValue
+        }
         switch downloadSpeedBoost {
         case "medium":
-            if let fileSize, fileSize <= smallFileThreshold { return defaultValue }
-            return 512 * 1024
+            return max(defaultValue, 256 * 1024)
         case "maximum":
-            if let fileSize, fileSize <= smallFileThreshold { return defaultValue }
-            return 1024 * 1024
+            return max(defaultValue, 512 * 1024)
         default:
             return defaultValue
         }
     }
 
-    /// 下载最大并发分片数：按加速档位放大。仿 SG getSGMaxPendingParts。
+    /// 下载最大并发分片数（MtProtoKit 路径）：按加速档位放大。
     func maxPendingDownloadParts(default defaultValue: Int) -> Int {
         switch downloadSpeedBoost {
-        case "medium": return 8
-        case "maximum": return 12
+        case "medium": return max(defaultValue, 10)
+        case "maximum": return max(defaultValue, 16)
         default: return defaultValue
+        }
+    }
+
+    /// Rust 引擎初始自适应窗口：缩短冷启动爬坡。
+    func fastDownloadInitialWindow(default defaultValue: Int) -> Int {
+        switch downloadSpeedBoost {
+        case "medium": return max(defaultValue, 12)
+        case "maximum": return max(defaultValue, 24)
+        default: return defaultValue
+        }
+    }
+
+    /// Rust 引擎主 DC 单文件最大并发分片上限。
+    func fastDownloadMasterPendingParts(default defaultValue: Int) -> Int {
+        switch downloadSpeedBoost {
+        case "medium": return max(defaultValue, 20)
+        case "maximum": return max(defaultValue, 24)
+        default: return defaultValue
+        }
+    }
+
+    /// 主 DC 下载连接池上限（单连接请求数, 每 DC 连接数）。
+    func mainDownloadPoolLimits(default defaultLimits: (requestsPerWorker: Int, workersPerTarget: Int)) -> (requestsPerWorker: Int, workersPerTarget: Int) {
+        switch downloadSpeedBoost {
+        case "medium":
+            return (max(defaultLimits.requestsPerWorker, 3), max(defaultLimits.workersPerTarget, 6))
+        case "maximum":
+            return (max(defaultLimits.requestsPerWorker, 3), max(defaultLimits.workersPerTarget, 8))
+        default:
+            return defaultLimits
         }
     }
 }

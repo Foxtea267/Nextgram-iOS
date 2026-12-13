@@ -27,7 +27,7 @@ import PhoneNumberFormat
 import QrCodeUI
 import MessageUI
 import AvatarNode
-// MARK: NEXTGRAM
+// MARK: NAGRAM
 import NagramSettings
 
 final class NewContactScreenComponent: Component {
@@ -273,15 +273,14 @@ final class NewContactScreenComponent: Component {
             var initialPhoneNumberWithoutCountryCode: String?
             var updateFocusTag: Any?
             if self.component == nil {
-                // MARK: NEXTGRAM — Respect Nextgram's per-contact privacy defaults.
-                self.syncContactToPhone = !NagramSettings.shared.disableContactSyncToPhoneByDefault
                 if let peer = component.initialData.peer {
                     self.resolvedPeer = .peer(peer: peer, isContact: false)
                 }
                 
-                if component.initialData.shareViaException {
-                    self.addToPrivacyExceptions = !NagramSettings.shared.disableContactPhoneSharingByDefault
-                }
+                // MARK: NAGRAM
+                let privateDefaults = NagramSettings.shared.privateNewContactDefaults
+                self.syncContactToPhone = !privateDefaults
+                self.addToPrivacyExceptions = component.initialData.shareViaException && !privateDefaults
                 
                 let countryCode: Int32
                 if let phone = component.initialData.phoneNumber {
@@ -605,11 +604,12 @@ final class NewContactScreenComponent: Component {
                                 return
                             }
                             if case let .peer(peer, _) = self.resolvedPeer {
-                                if let infoController = component.context.sharedContext.makePeerInfoController(context: component.context, updatedPresentationData: nil, peer: peer, mode: .generic, avatarInitiallyExpanded: false, fromChat: false, requestsContext: nil) {
-                                    if let navigationController = component.context.sharedContext.mainWindow?.viewController as? NavigationController {
+                                let context = component.context
+                                context.sharedContext.pushPeerInfoController(context: context, peer: peer, source: self.environment?.controller(), push: { infoController in
+                                    if let navigationController = context.sharedContext.mainWindow?.viewController as? NavigationController {
                                         navigationController.pushViewController(infoController)
                                     }
-                                }
+                                })
                             } else {
                                 self.sendInvite()
                             }
@@ -1013,23 +1013,29 @@ public class NewContactScreen: ViewControllerComponentContainer {
         fileprivate let lastName: String?
         fileprivate let phoneNumber: String?
         fileprivate let shareViaException: Bool
+        /// A contact card the new contact starts from (a shared vCard): saving to the phone keeps its other fields
+        /// (emails, addresses, links, birthday, organization) under the edited name and number.
+        fileprivate let contactData: DeviceContactExtendedData?
         
         fileprivate init(
             peer: EnginePeer?,
             firstName: String?,
             lastName: String?,
             phoneNumber: String?,
-            shareViaException: Bool
+            shareViaException: Bool,
+            contactData: DeviceContactExtendedData?
         ) {
             self.peer = peer
             self.firstName = firstName
             self.lastName = lastName
             self.phoneNumber = phoneNumber
             self.shareViaException = shareViaException
+            self.contactData = contactData
         }
     }
     
     private let context: AccountContext
+    private let initialData: InitialData
     fileprivate let completion: (EnginePeer?, DeviceContactStableId?, DeviceContactExtendedData?) -> Void
     private var isDismissed: Bool = false
             
@@ -1039,6 +1045,7 @@ public class NewContactScreen: ViewControllerComponentContainer {
         completion: @escaping (EnginePeer?, DeviceContactStableId?, DeviceContactExtendedData?) -> Void
     ) {
         self.context = context
+        self.initialData = initialData
         self.completion = completion
         
         let countriesConfiguration = context.currentCountriesConfiguration.with { $0 }
@@ -1072,7 +1079,8 @@ public class NewContactScreen: ViewControllerComponentContainer {
         firstName: String? = nil,
         lastName: String? = nil,
         phoneNumber: String? = nil,
-        shareViaException: Bool = false
+        shareViaException: Bool = false,
+        contactData: DeviceContactExtendedData? = nil
     ) -> InitialData {
         if case let .user(user) = peer {
             return InitialData(
@@ -1080,7 +1088,8 @@ public class NewContactScreen: ViewControllerComponentContainer {
                 firstName: firstName ?? user.firstName,
                 lastName: lastName ?? user.lastName,
                 phoneNumber: user.phone ?? phoneNumber,
-                shareViaException: shareViaException
+                shareViaException: shareViaException,
+                contactData: contactData
             )
         } else {
             return InitialData(
@@ -1088,13 +1097,16 @@ public class NewContactScreen: ViewControllerComponentContainer {
                 firstName: firstName,
                 lastName: lastName,
                 phoneNumber: phoneNumber,
-                shareViaException: false
+                shareViaException: false,
+                contactData: contactData
             )
         }
     }
     
     fileprivate func complete(result: NewContactScreenComponent.Result) {
         let entities = generateChatInputTextEntities(result.note)
+        // MARK: NAGRAM — The form is dismissed while saving the contact.
+        let completion = self.completion
         if let peer = result.peer {
             let _ = (self.context.engine.contacts.addContactInteractively(
                 peerId: peer.id,
@@ -1104,23 +1116,39 @@ public class NewContactScreen: ViewControllerComponentContainer {
                 noteText: result.note.string,
                 noteEntities: entities,
                 addToPrivacyExceptions: result.addToPrivacyExceptions
-            ) |> deliverOnMainQueue).startStandalone(completed: { [weak self] in
+            ) |> deliverOnMainQueue).startStandalone(completed: {
                 if !result.syncContactToPhone {
-                    self?.completion(result.peer, nil, nil)
+                    completion(peer, nil, nil)
                 }
             })
         } else {
-            let _ = self.context.engine.contacts.importContact(
+            let importContact = self.context.engine.contacts.importContact(
                 firstName: result.firstName,
                 lastName: result.lastName,
                 phoneNumber: result.phoneNumber,
                 noteText: result.note.string,
                 noteEntities: entities
-            ).startStandalone()
+            )
+            // MARK: NAGRAM — A Telegram-only import must deliver its own result.
+            if result.syncContactToPhone {
+                let _ = importContact.startStandalone()
+            } else {
+                let _ = (importContact
+                |> mapToSignal { [context = self.context] peerId -> Signal<EnginePeer?, NoError> in
+                    guard let peerId else {
+                        return .single(nil)
+                    }
+                    return context.engine.data.get(TelegramEngine.EngineData.Item.Peer.Peer(id: peerId))
+                }
+                |> deliverOnMainQueue).startStandalone(next: { peer in
+                    completion(peer, nil, nil)
+                })
+            }
         }
         
         if result.syncContactToPhone, let contactDataManager = self.context.sharedContext.contactDataManager {
-            var urls: [DeviceContactUrlData] = []
+            let baseContactData = self.initialData.contactData
+            var urls: [DeviceContactUrlData] = baseContactData?.urls ?? []
             if let peer = result.peer {
                 let appProfile = DeviceContactUrlData(appProfile: peer.id)
                 var found = false
@@ -1135,9 +1163,19 @@ public class NewContactScreen: ViewControllerComponentContainer {
                 }
             }
             
-            var phoneNumbers: [DeviceContactPhoneNumberData] = []
+            // The card's numbers stay; the edited number leads, replacing the one it was edited from.
+            var phoneNumbers: [DeviceContactPhoneNumberData] = baseContactData?.basicData.phoneNumbers ?? []
             if !result.phoneNumber.isEmpty {
-                phoneNumbers.append(DeviceContactPhoneNumberData(label: defaultContactLabel, value: result.phoneNumber))
+                let editedNumber = formatPhoneNumber(result.phoneNumber)
+                if let initialNumber = self.initialData.phoneNumber, formatPhoneNumber(initialNumber) != editedNumber {
+                    phoneNumbers.removeAll(where: { formatPhoneNumber($0.value) == formatPhoneNumber(initialNumber) })
+                }
+                if let index = phoneNumbers.firstIndex(where: { formatPhoneNumber($0.value) == editedNumber }) {
+                    let existing = phoneNumbers.remove(at: index)
+                    phoneNumbers.insert(existing, at: 0)
+                } else {
+                    phoneNumbers.insert(DeviceContactPhoneNumberData(label: defaultContactLabel, value: result.phoneNumber), at: 0)
+                }
             }
             let composedContactData = DeviceContactExtendedData(
                 basicData: DeviceContactBasicData(
@@ -1145,24 +1183,25 @@ public class NewContactScreen: ViewControllerComponentContainer {
                     lastName: result.lastName,
                     phoneNumbers: phoneNumbers
                 ),
-                middleName: "",
-                prefix: "",
-                suffix: "",
-                organization: "",
-                jobTitle: "",
-                department: "",
-                emailAddresses: [],
+                middleName: baseContactData?.middleName ?? "",
+                prefix: baseContactData?.prefix ?? "",
+                suffix: baseContactData?.suffix ?? "",
+                organization: baseContactData?.organization ?? "",
+                jobTitle: baseContactData?.jobTitle ?? "",
+                department: baseContactData?.department ?? "",
+                emailAddresses: baseContactData?.emailAddresses ?? [],
                 urls: urls,
-                addresses: [],
-                birthdayDate: nil,
-                socialProfiles: [],
-                instantMessagingProfiles: [],
-                note: ""
+                addresses: baseContactData?.addresses ?? [],
+                birthdayDate: baseContactData?.birthdayDate,
+                socialProfiles: baseContactData?.socialProfiles ?? [],
+                instantMessagingProfiles: baseContactData?.instantMessagingProfiles ?? [],
+                note: baseContactData?.note ?? ""
             )
             let _ = (contactDataManager.createContactWithData(composedContactData)
-            |> deliverOnMainQueue).start(next: { [weak self] contactIdAndData in
-                if let self, let contactIdAndData {
-                    self.completion(result.peer, contactIdAndData.0, contactIdAndData.1)
+            |> deliverOnMainQueue).start(next: { contactIdAndData in
+                // MARK: NAGRAM
+                if let contactIdAndData {
+                    completion(result.peer, contactIdAndData.0, contactIdAndData.1)
                 }
             })
         }

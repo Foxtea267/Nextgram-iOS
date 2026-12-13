@@ -345,14 +345,15 @@ func canReplyInChat(_ chatPresentationInterfaceState: ChatPresentationInterfaceS
     return canReply
 }
 
-private func canReplyToEphemeralMessage(_ message: EngineRawMessage) -> Bool {
+private func canReplyToEphemeralMessage(_ message: EngineRawMessage, accountPeerId: EnginePeer.Id) -> Bool {
     if message.id.namespace != Namespaces.Message.EphemeralLocal {
         return false
     }
     if !message.flags.contains(.Incoming) {
         return false
     }
-    return true
+    // The reply goes to the message's bot, which is unknown when it is not stored.
+    return ephemeralReplyBotPeerId(message, accountPeerId: accountPeerId) != nil
 }
 
 enum ChatMessageContextMenuActionColor {
@@ -471,6 +472,29 @@ func updatedChatEditInterfaceMessageState(context: AccountContext, state: ChatPr
         updated,
         previewState
     )
+}
+
+// MARK: NAGRAM — 保存聊天动图为相册中的 GIF。
+private func nagramSaveGifToCameraRollAction(context: AccountContext, message: EngineRawMessage, file: TelegramMediaFile, strings: PresentationStrings, controllerInteraction: ChatControllerInteraction) -> ContextMenuItem {
+    return .action(ContextMenuActionItem(text: ngI18n("Nagram.MessageMenu.SaveGifToCameraRoll", strings.baseLanguageCode), icon: { theme in
+        return generateTintedImage(image: UIImage(bundleImageName: "Chat/Context Menu/Save"), color: theme.actionSheet.primaryTextColor)
+    }, action: { _, f in
+        f(.default)
+        let progress = (Signal<Void, NoError>.single(())
+        |> delay(0.7, queue: .mainQueue())).start(next: { _ in
+            controllerInteraction.displayUndo(.info(title: nil, text: strings.Conversation_Processing, timeout: nil, customUndoText: nil))
+        })
+        let reference = FileMediaReference.message(message: MessageReference(message), media: file)
+        let _ = (nagramSaveGifToCameraRoll(context: context, fileReference: reference, userLocation: .peer(message.id.peerId))
+        |> deliverOnMainQueue).startStandalone(next: { success in
+            progress.dispose()
+            if success {
+                controllerInteraction.displayUndo(.mediaSaved(text: strings.WebApp_Download_SavedToPhotos))
+            } else {
+                controllerInteraction.displayUndo(.info(title: nil, text: ngI18n("Nagram.MessageMenu.SaveToPhotosFailed", strings.baseLanguageCode), timeout: nil, customUndoText: nil))
+            }
+        })
+    }))
 }
 
 private func ephemeralReplacementContextMenuItems(chatPresentationInterfaceState: ChatPresentationInterfaceState, context: AccountContext, message: EngineRawMessage, controllerInteraction: ChatControllerInteraction, interfaceInteraction: ChatPanelInterfaceInteraction) -> Signal<ContextController.Items, NoError> {
@@ -864,7 +888,7 @@ func contextMenuForChatPresentationInterfaceState(chatPresentationInterfaceState
     let canSelect = !isAction && !hasEphemeralMessages
     
     let message = messages[0]
-    let isNonReplyableEphemeralMessage = Namespaces.Message.allEphemeral.contains(message.id.namespace) && !canReplyToEphemeralMessage(message)
+    let isNonReplyableEphemeralMessage = Namespaces.Message.allEphemeral.contains(message.id.namespace) && !canReplyToEphemeralMessage(message, accountPeerId: context.account.peerId)
     
     if case .peer = chatPresentationInterfaceState.chatLocation, let channel = chatPresentationInterfaceState.renderedPeer?.peer as? TelegramChannel, channel.isForumOrMonoForum {
         if message.threadId == nil {
@@ -1353,6 +1377,16 @@ func contextMenuForChatPresentationInterfaceState(chatPresentationInterfaceState
             })))
         }
         
+
+        if messages.count == 1, canStopOwnLiveLocation(message: message, timestamp: Int32(CFAbsoluteTimeGetCurrent() + kCFAbsoluteTimeIntervalSince1970)) {
+            actions.append(.action(ContextMenuActionItem(text: chatPresentationInterfaceState.strings.Map_StopLiveLocation, icon: { theme in
+                return generateTintedImage(image: UIImage(bundleImageName: "Chat/Context Menu/LocationOff"), color: theme.actionSheet.primaryTextColor)
+            }, action: { _, f in
+                f(.dismissWithoutContent)
+                context.liveLocationManager?.cancelLiveLocation(peerId: message.id.peerId)
+            })))
+        }
+
         if data.messageActions.options.contains(.sendGift), !message.id.peerId.isTelegramNotifications {
             let sendGiftTitle: String
             var isIncoming = message.effectivelyIncoming(context.account.peerId)
@@ -1381,7 +1415,7 @@ func contextMenuForChatPresentationInterfaceState(chatPresentationInterfaceState
         
         if WalletConfiguration.with(appConfiguration: context.currentAppConfiguration.with { $0 }).isAvailable,
            let peerAddress = message.media.lazy.compactMap({ media -> String? in
-               if let action = media as? TelegramMediaAction, case let .gramTransfer(_, peerAddress, _, _, _) = action.action {
+               if let action = media as? TelegramMediaAction, case let .gramTransfer(_, peerAddress, _, _, _, _) = action.action {
                    return peerAddress
                }
                return nil
@@ -1639,7 +1673,16 @@ func contextMenuForChatPresentationInterfaceState(chatPresentationInterfaceState
                     showTranslateIfTopical = true
                 }
                 
-                var (canTranslate, _) = canTranslateText(context: context, text: messageText, showTranslate: translationSettings.showTranslate, showTranslateIfTopical: showTranslateIfTopical, ignoredLanguages: translationSettings.ignoredLanguages)
+                // A rich message is sent with `text: ""`: its language is detected from its page as sent (not the chat's
+                // automatic translation the bubble may show), and Translate opens the sheet with the page itself so the
+                // translation keeps its formatting.
+                var translationText = messageText
+                let richTranslationPage = richMessageTranslationPage(messageText: messageText, richText: message.attributes.first(where: { $0 is RichTextMessageAttribute }) as? RichTextMessageAttribute)
+                if let richTranslationPage {
+                    translationText = instantPageTranslationText(richTranslationPage)
+                }
+                
+                var (canTranslate, _) = canTranslateText(context: context, text: translationText, showTranslate: translationSettings.showTranslate, showTranslateIfTopical: showTranslateIfTopical, ignoredLanguages: translationSettings.ignoredLanguages)
                 if let peerId = chatPresentationInterfaceState.chatLocation.peerId, peerId.namespace == Namespaces.Peer.SecretChat {
                     canTranslate = false
                 }
@@ -1647,6 +1690,12 @@ func contextMenuForChatPresentationInterfaceState(chatPresentationInterfaceState
                     actions.append(.translate, .action(ContextMenuActionItem(text: chatPresentationInterfaceState.strings.Conversation_ContextMenuTranslate, icon: { theme in
                         return generateTintedImage(image: UIImage(bundleImageName: "Chat/Context Menu/Translate"), color: theme.actionSheet.primaryTextColor)
                     }, action: { _, f in
+                        if let richTranslationPage {
+                            controllerInteraction.translateRichMessage(message.id, richTranslationPage, !isCopyProtected)
+                            f(.default)
+                            return
+                        }
+                        
                         var messageEntities: [MessageTextEntity]?
                         for attribute in message.attributes {
                             if let attribute = attribute as? TextEntitiesMessageAttribute {
@@ -1689,10 +1738,16 @@ func contextMenuForChatPresentationInterfaceState(chatPresentationInterfaceState
                 if let image = media as? TelegramMediaImage, let _ = largestImageRepresentation(image.representations) {
                     mediaReference = ImageMediaReference.standalone(media: image).abstract
                     break
-                } else if let file = media as? TelegramMediaFile, file.isVideo {
-                    mediaReference = FileMediaReference.standalone(media: file).abstract
-                    isVideo = true
-                    break
+                } else if let file = media as? TelegramMediaFile {
+                    // MARK: NAGRAM — 动图复用“保存媒体”菜单项，普通视频仍按视频保存。
+                    if nagramIsGifForExport(file) {
+                        actions.append(.saveMedia, nagramSaveGifToCameraRollAction(context: context, message: message, file: file, strings: chatPresentationInterfaceState.strings, controllerInteraction: controllerInteraction))
+                        break
+                    } else if file.isVideo {
+                        mediaReference = FileMediaReference.standalone(media: file).abstract
+                        isVideo = true
+                        break
+                    }
                 }
             }
             if let mediaReference = mediaReference {
@@ -1755,7 +1810,8 @@ func contextMenuForChatPresentationInterfaceState(chatPresentationInterfaceState
         
         var threadId: Int64?
         var threadMessageCount: Int = 0
-        if case .peer = chatPresentationInterfaceState.chatLocation, let channel = chatPresentationInterfaceState.renderedPeer?.peer as? TelegramChannel, case .group = channel.info {
+        // A non-regular message (scheduled, quick reply, ...) has no thread, whatever reply info it carries.
+        if case .peer = chatPresentationInterfaceState.chatLocation, let channel = chatPresentationInterfaceState.renderedPeer?.peer as? TelegramChannel, case .group = channel.info, !Namespaces.Message.allNonRegular.contains(messages[0].id.namespace) {
             if case let .known(maybeValue) = infoSummaryData.linkedDiscusionPeerId, let _ = maybeValue {
                 if let value = messages[0].threadId {
                     threadId = value
@@ -2261,16 +2317,17 @@ func contextMenuForChatPresentationInterfaceState(chatPresentationInterfaceState
             }
         }
         
-        // MARK: NAGRAM — 长按群/频道消息快捷添加过滤规则：预填转义后的消息文字，默认只在当前聊天生效
-        if NagramSettings.shared.regexFiltersEnabled, message.effectivelyIncoming(context.account.peerId), !message.text.isEmpty, message.id.peerId.namespace == Namespaces.Peer.CloudGroup || message.id.peerId.namespace == Namespaces.Peer.CloudChannel, let chatPeer = message.peers[message.id.peerId] {
-            let filterText = message.text
-            let filterPeerId = message.id.peerId.toInt64()
+        // MARK: NAGRAM — 长按群/频道消息快捷添加过滤规则：与聊天内过滤的 peerId 和提取文本保持一致
+        let nagramFilterPeer = chatPresentationInterfaceState.chatLocation.peerId ?? message.id.peerId
+        let nagramFilterPeerId = nagramFilterPeer.toInt64()
+        let nagramFilterText = message.nagramRegexFilterText
+        if NagramSettings.shared.isRegexFilteringEnabled(peerId: nagramFilterPeerId, isOutgoing: false), message.effectivelyIncoming(context.account.peerId), !nagramFilterText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, nagramFilterPeer.namespace == Namespaces.Peer.CloudGroup || nagramFilterPeer.namespace == Namespaces.Peer.CloudChannel, let chatPeer = message.peers[nagramFilterPeer] ?? message.peers[message.id.peerId] {
             let filterPeerTitle = EnginePeer(chatPeer).compactDisplayTitle
             actions.append(.addToRegexFilter, .action(ContextMenuActionItem(text: ngI18n("Nagram.MessageMenu.Item.addToRegexFilter", chatPresentationInterfaceState.strings.baseLanguageCode), icon: { theme in
                 return generateTintedImage(image: UIImage(bundleImageName: "Chat/Context Menu/Restrict"), color: theme.actionSheet.primaryTextColor)
             }, action: { _, f in
                 f(.dismissWithoutContent)
-                controllerInteraction.navigationController()?.pushViewController(nagramRegexFilterQuickAddController(context: context, text: filterText, peerId: filterPeerId, peerTitle: filterPeerTitle))
+                controllerInteraction.navigationController()?.pushViewController(nagramRegexFilterQuickAddController(context: context, text: nagramFilterText, peerId: nagramFilterPeerId, peerTitle: filterPeerTitle))
             })))
         }
         
@@ -3952,7 +4009,7 @@ private final class ChatReadReportContextItemNode: ASDisplayNode, ContextMenuCus
         })
     }
 
-    private var validLayout: (calculatedWidth: CGFloat, size: CGSize)?
+    private var validLayout: (calculatedWidth: CGFloat, maximumWidth: CGFloat?, size: CGSize)?
 
     private func timestampText(_ timestamp: Int32, today: @escaping (String) -> String, yesterday: @escaping (String) -> String, date: @escaping (String) -> String) -> String {
         return humanReadableStringForTimestamp(strings: self.presentationData.strings, dateTimeFormat: self.presentationData.dateTimeFormat, timestamp: timestamp, alwaysShowTime: true, allowYesterday: true, format: HumanReadableStringFormat(
@@ -4005,17 +4062,27 @@ private final class ChatReadReportContextItemNode: ASDisplayNode, ContextMenuCus
             self.buttonNode.isUserInteractionEnabled = self.item.action != nil && (!stats.peers.isEmpty || stats.reactionCount != 0)
         }
 
-        guard let (calculatedWidth, size) = self.validLayout else {
+        guard let (calculatedWidth, maximumWidth, size) = self.validLayout else {
             return
         }
 
         self.currentStats = stats
 
-        let (_, apply) = self.updateLayout(constrainedWidth: calculatedWidth, constrainedHeight: size.height)
+        let (_, apply) = self.layoutRow(constrainedWidth: calculatedWidth, maximumWidth: maximumWidth, constrainedHeight: size.height)
         apply(size, transition)
     }
 
     func updateLayout(constrainedWidth: CGFloat, constrainedHeight: CGFloat) -> (CGSize, (CGSize, ContainedViewLayoutTransition) -> Void) {
+        return self.layoutRow(constrainedWidth: constrainedWidth, maximumWidth: nil, constrainedHeight: constrainedHeight)
+    }
+
+    func updateLayout(constrainedWidth: CGFloat, maximumWidth: CGFloat, constrainedHeight: CGFloat) -> (CGSize, (CGSize, ContainedViewLayoutTransition) -> Void) {
+        return self.layoutRow(constrainedWidth: constrainedWidth, maximumWidth: maximumWidth, constrainedHeight: constrainedHeight)
+    }
+
+    /// `maximumWidth`: how wide the menu may grow to show a row about the message itself whole (issue #268), or nil where
+    /// it may not grow.
+    private func layoutRow(constrainedWidth: CGFloat, maximumWidth: CGFloat?, constrainedHeight: CGFloat) -> (CGSize, (CGSize, ContainedViewLayoutTransition) -> Void) {
         let sideInset: CGFloat = 18.0
         let verticalInset: CGFloat
         let rightTextInset: CGFloat
@@ -4123,7 +4190,18 @@ private final class ChatReadReportContextItemNode: ASDisplayNode, ContextMenuCus
             self.textNode.attributedText = NSAttributedString(string: " ", font: actualFont, textColor: self.presentationData.theme.contextMenu.primaryColor)
         }
 
-        let textSize = self.textNode.updateLayout(CGSize(width: calculatedWidth - sideInset - rightTextInset - iconSize.width - 4.0, height: .greatestFiniteMagnitude))
+        let textOriginX: CGFloat = sideInset + 42.0
+        // A row about the message itself (sent, edited, author) that this width cuts off widens the menu, as far as the
+        // menu fits on screen, to show its text whole; every other row, and text this width shows whole, keeps it.
+        var rowWidth = calculatedWidth
+        var textWidth = calculatedWidth - sideInset - rightTextInset - iconSize.width - 4.0
+        if self.item.info != nil, let maximumWidth {
+            let naturalTextWidth = self.textNode.updateLayout(CGSize(width: CGFloat.greatestFiniteMagnitude, height: CGFloat.greatestFiniteMagnitude)).width
+            let widths = chatReadReportInfoRowWidths(standardWidth: calculatedWidth, maximumWidth: maximumWidth, textOriginX: textOriginX, masterTextWidth: textWidth, naturalTextWidth: naturalTextWidth)
+            rowWidth = widths.rowWidth
+            textWidth = widths.textWidth
+        }
+        let textSize = self.textNode.updateLayout(CGSize(width: textWidth, height: .greatestFiniteMagnitude))
 
         let placeholderTextSize = self.placeholderCalculationTextNode.updateLayout(CGSize(width: calculatedWidth - sideInset - rightTextInset - iconSize.width - 4.0, height: .greatestFiniteMagnitude))
         
@@ -4164,13 +4242,13 @@ private final class ChatReadReportContextItemNode: ASDisplayNode, ContextMenuCus
         }
 
         let combinedTextHeight = textSize.height
-        return (CGSize(width: calculatedWidth, height: verticalInset * 2.0 + combinedTextHeight), { size, transition in
-            self.validLayout = (calculatedWidth: calculatedWidth, size: size)
+        return (CGSize(width: rowWidth, height: verticalInset * 2.0 + combinedTextHeight), { size, transition in
+            self.validLayout = (calculatedWidth: calculatedWidth, maximumWidth: maximumWidth, size: size)
             
             let positionTransition: ContainedViewLayoutTransition = animatePositions ? transition : .immediate
             
             let verticalOrigin = floor((size.height - combinedTextHeight) / 2.0)
-            let textFrame = CGRect(origin: CGPoint(x: sideInset + 42.0, y: verticalOrigin), size: textSize)
+            let textFrame = CGRect(origin: CGPoint(x: textOriginX, y: verticalOrigin), size: textSize)
             
             positionTransition.updateFrameAdditive(node: self.textNode, frame: textFrame)
             transition.updateAlpha(node: self.textNode, alpha: self.currentStats == nil ? 0.0 : 1.0)

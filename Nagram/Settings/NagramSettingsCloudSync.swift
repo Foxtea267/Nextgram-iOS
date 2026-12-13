@@ -36,8 +36,11 @@ enum NagramSettingsSyncKeys {
         "nagram.disableStoryReadReceipts",
         "nagram.disableTypingStatus",
         "nagram.disableOnlineStatus",
-        "nagram.skipSensitiveContentWarning",
         "nagram.ignoreContentRestrictions",
+        NagramSettings.autoShowMaskedContentKey,
+        NagramSettings.maskSensitiveMediaKey,
+        NagramSettings.sensitiveMediaScopesKey,
+        NagramSettings.sensitiveMediaContentTypesKey,
         "nagram.hideReactions",
         "nagram.disableScrollToNextChannel",
         "nagram.disableScrollToNextTopic",
@@ -48,6 +51,8 @@ enum NagramSettingsSyncKeys {
         "nagram.showAccountAvatarInInput",
         "nagram.showAccountAvatarInInputOnlyWithMultipleAccounts",
         "nagram.hideRecordingButton",
+        "nagram.hideGroupCommandButton",
+        "nagram.hidePrivateChatGiftButton",
         "nagram.secondsInMessages",
         "nagram.showForwardedMessageDate",
         "nagram.forwardHideSenderNamesByDefault",
@@ -68,6 +73,7 @@ enum NagramSettingsSyncKeys {
         "nagram.memberAdminActionsOnUsername",
         "nagram.memberAdminActionsOnMemberList",
         "nagram.showDC",
+        NagramSettings.showAppBadgeKey,
         "nagram.controlHighlightEnabled",
         "nagram.glassTransparencyMode",
         "nagram.glassTransparencyPercent",
@@ -80,6 +86,7 @@ enum NagramSettingsSyncKeys {
         "nagram.chatHeaderDarkShadeOpacity",
         "nagram.globalHeaderBlurEnabled",
         "nagram.globalHeaderShadeEnabled",
+        "nagram.ignoreChatThemesAndWallpapers",
         "nagram.stickerSize",
         "nagram.stickerTimestamp",
         "nagram.videoPIPSwipeDirection",
@@ -88,7 +95,6 @@ enum NagramSettingsSyncKeys {
         "nagram.videoSeekInterval",
         "nagram.chatListSwipeAction",
         "nagram.hideChatListSeparators",
-        "nagram.hideChatListSwipeDelete",
         "nagram.chatListQuickFiltersEnabled",
         "nagram.chatListQuickFilterReadMode",
         "nagram.chatListQuickFilterPeerTypes",
@@ -144,6 +150,7 @@ enum NagramSettingsSyncKeys {
         "nagram.musicSystemNowPlaying",
         "nagram.channelFeedAutoLoad",
         "nagram.chatAutoremoveBadgeEnabled",
+        NagramChatSwipeLayout.settingsKey,
         "nagram.openArchiveOnPull",
         "nagram.showArchiveInFolders",
         "nagram.hideSavedAndArchivedMessagesInList",
@@ -158,20 +165,22 @@ enum NagramSettingsSyncKeys {
         "nagram.hideChatListEditButton",
         "nagram.chatSidebarStyle",
         "nagram.hideChatListSettingsButton",
+        "nagram.hideChatListProxyButton",
         "nagram.chatListTitle",
         "nagram.hideAllChatsFolder",
         "nagram.localPinnedChatsEnabled",
         "nagram.hideFolderUnreadCount",
-        "nagram.showFoldersInShareSheet",
+        NagramShareFolderPreference.key,
         "nagram.chooseFolderAfterJoining",
         "nagram.chatToolsEnabled",
         "nagram.chatTools.order",
         "nagram.chatTools.hidden",
         "nagram.chatTools.size",
         "nagram.chatListFolderTabDisplayMode",
-        "nagram.chatListMessagePreviewStyle",
+        NagramSettings.chatListMessagePreviewStyleKey,
         "nagram.chatListLines",
-        "nagram.chatListCompact",
+        NagramSettings.legacyChatListCompactKey,
+        NagramSettings.chatListRowSizeKey,
         "nagram.recentChatsEnabled",
         "nagram.tapMessageRowToOpenContextMenu",
         "nagram.messageDoubleTapAction",
@@ -179,8 +188,14 @@ enum NagramSettingsSyncKeys {
         "nextgram.modernProfileMusicCard",
         "nagram.showProfileId",
         "nagram.profileOpensMutualGroups",
+        "nagram.showContactOriginalName",
+        "nagram.autoFetchContactOriginalName",
+        "nagram.allowBotContactOriginalName",
+        "nagram.contactOriginalNameBot",
+        "nagram.deleteBotContactOriginalNameMessages",
         "nagram.uploadSpeedBoost",
         "nagram.downloadSpeedBoost",
+        NagramSettings.chineseScriptModeKey,
         "nagram.translationProvider",
         "nagram.translationLLMAPIFormat",
         "nagram.translationLLMBaseURL",
@@ -222,6 +237,8 @@ enum NagramSettingsSyncKeys {
         "nagram.groupProfileSettingItems",
         "nagram.hiddenSettingsPageItems",
         "nagram.hidePhoneInSettings",
+        "nagram.privateNewContactDefaults",
+        "nagram.hideContactsLimitedAccessBanner",
         "nagram.bottomBarLayout.version",
         "nagram.bottomBarLayout.isBottomBarVisible",
         "nagram.bottomBarLayout.bottomItems",
@@ -248,12 +265,15 @@ enum NagramSettingsSyncKeys {
         "nagram.textStyleMenu.enabled",
         "nagram.textStyleMenu.position",
         "nagram.regexFilters.rules",
-        "nagram.regexFilters.disabledPeerIds"
+        "nagram.regexFilters.disabledPeerIds",
+        "nagram.regexFilters.enabledPeerIds"
     ]
 
     private static let syncedPrefixes: [String] = [
+        NagramPeerRemarkStore.keyPrefix,
         "nagram.chatListStartupSpecificFolder.",
         "nagram.recentChatFolders.",
+        "nagram.profilePanes.byType.",
         "nagram.autoTranslate."
     ]
 
@@ -368,6 +388,7 @@ final class NagramSettingsCloudSync {
 
     func set(_ value: Any, forKey key: String, defaults: UserDefaults = NagramDemoMode.userDefaults) {
         defaults.set(value, forKey: key)
+        if key == NagramShareFolderPreference.key && defaults === UserDefaults.standard { NagramShareFolderPreference.mirrorAppPreference() }
         guard defaults === UserDefaults.standard, Self.isEnabled() else {
             return
         }
@@ -377,11 +398,31 @@ final class NagramSettingsCloudSync {
 
     func removeObject(forKey key: String, defaults: UserDefaults = NagramDemoMode.userDefaults) {
         defaults.removeObject(forKey: key)
+        if key == NagramShareFolderPreference.key && defaults === UserDefaults.standard { NagramShareFolderPreference.mirrorAppPreference() }
         guard defaults === UserDefaults.standard, Self.isEnabled() else {
             return
         }
         self.start()
         self.removeCloudValue(forKey: key)
+    }
+
+    func syncPeerRemarks(account: Int64) {
+        guard Self.isEnabled() else { return }
+        self.start()
+        self.reconcilePeerRemarks(account: account)
+        _ = self.store.synchronize()
+    }
+
+    private func reconcilePeerRemarks(account: Int64) {
+        let key = NagramSettingsSyncKeys.cloudKey(for: NagramPeerRemarkStore.keyPrefix + String(account))
+        let changed = NagramPeerRemarkStore.shared.reconcile(account: account, read: {
+            self.store.object(forKey: key)
+        }, write: { value in
+            self.store.set(value, forKey: key)
+        })
+        if changed {
+            NagramPeerRemarkStore.notify(account: account)
+        }
     }
 
     private func mergeInitialValues() {
@@ -390,7 +431,11 @@ final class NagramSettingsCloudSync {
             guard let localKey = NagramSettingsSyncKeys.localKey(fromCloudKey: cloudKey) else {
                 continue
             }
-            self.applyCloudValue(value, forKey: localKey)
+            if let account = NagramPeerRemarkStore.accountId(forKey: localKey) {
+                self.reconcilePeerRemarks(account: account)
+            } else {
+                self.applyCloudValue(value, forKey: localKey)
+            }
         }
 
         let localValues = UserDefaults.standard.dictionaryRepresentation()
@@ -400,7 +445,11 @@ final class NagramSettingsCloudSync {
             }
             let cloudKey = NagramSettingsSyncKeys.cloudKey(for: localKey)
             if self.store.object(forKey: cloudKey) == nil {
-                self.store.set(self.cloudCompatibleValue(value), forKey: cloudKey)
+                if let account = NagramPeerRemarkStore.accountId(forKey: localKey) {
+                    self.reconcilePeerRemarks(account: account)
+                } else {
+                    self.store.set(self.cloudCompatibleValue(value), forKey: cloudKey)
+                }
             }
         }
         _ = self.store.synchronize()
@@ -420,7 +469,9 @@ final class NagramSettingsCloudSync {
             guard let localKey = NagramSettingsSyncKeys.localKey(fromCloudKey: cloudKey) else {
                 continue
             }
-            if let value = self.store.object(forKey: cloudKey) {
+            if let account = NagramPeerRemarkStore.accountId(forKey: localKey) {
+                self.reconcilePeerRemarks(account: account)
+            } else if let value = self.store.object(forKey: cloudKey) {
                 self.applyCloudValue(value, forKey: localKey)
             } else {
                 self.applyCloudRemoval(forKey: localKey)
@@ -473,7 +524,8 @@ final class NagramSettingsCloudSync {
     }
 
     private func postRelatedNotifications(forKey key: String, previousValue: Any?, newValue: Any?) {
-        if key == "nagram.regexFilters.rules" || key == "nagram.regexFilters.disabledPeerIds" {
+        if key == NagramShareFolderPreference.key { NagramShareFolderPreference.mirrorAppPreference() }
+        if key == "nagram.regexFilters.rules" || key == "nagram.regexFilters.disabledPeerIds" || key == "nagram.regexFilters.enabledPeerIds" {
             NotificationCenter.default.post(name: .nagramRegexFiltersDidChange, object: nil)
         }
 

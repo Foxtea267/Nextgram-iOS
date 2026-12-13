@@ -14,6 +14,19 @@ private func copyOrMoveResourceData(from fromResource: MediaResource, to toResou
     }
 }
 
+// MARK: NAGRAM — A progressive photo is read by prefixes ending at the cloud file's scans, so the sent JPEG may stand
+// in for the cloud one only when it is that file. One the server re-encoded is cut mid-scan:
+// the top of the photo sharp, the rest blocky.
+func localImageMatchesCloudScans(_ localId: MediaResourceId, cloud: TelegramMediaImageRepresentation, mediaBox: MediaBox) -> Bool {
+    guard let lastScanEnd = cloud.progressiveSizes.last else {
+        return true
+    }
+    guard let path = mediaBox.completedResourceStoragePath(id: localId), case let .reader(reader) = mediaBox.contentReader(path: path) else {
+        return false
+    }
+    return reader.contentSize == Int64(lastScanEnd)
+}
+
 func applyMediaResourceChanges(from: Media, to: Media, postbox: Postbox, force: Bool, skipPreviews: Bool = false) {
     if let fromImage = from as? TelegramMediaImage, let toImage = to as? TelegramMediaImage {
         let fromSmallestRepresentation = smallestImageRepresentation(fromImage.representations)
@@ -21,13 +34,13 @@ func applyMediaResourceChanges(from: Media, to: Media, postbox: Postbox, force: 
             let leeway: Int32 = 4
             let widthDifference = fromSmallestRepresentation.dimensions.width - toSmallestRepresentation.dimensions.width
             let heightDifference = fromSmallestRepresentation.dimensions.height - toSmallestRepresentation.dimensions.height
-            if abs(widthDifference) < leeway && abs(heightDifference) < leeway {
+            if abs(widthDifference) < leeway && abs(heightDifference) < leeway && localImageMatchesCloudScans(fromSmallestRepresentation.resource.id, cloud: toSmallestRepresentation, mediaBox: postbox.mediaBox) { // MARK: NAGRAM
                 copyOrMoveResourceData(from: fromSmallestRepresentation.resource, to: toSmallestRepresentation.resource, mediaBox: postbox.mediaBox)
             }
         }
         if let fromLargestRepresentation = largestImageRepresentation(fromImage.representations), let toLargestRepresentation = largestImageRepresentation(toImage.representations) {
             if fromLargestRepresentation.resource is CloudPeerPhotoSizeMediaResource {
-            } else {
+            } else if localImageMatchesCloudScans(fromLargestRepresentation.resource.id, cloud: toLargestRepresentation, mediaBox: postbox.mediaBox) { // MARK: NAGRAM
                 copyOrMoveResourceData(from: fromLargestRepresentation.resource, to: toLargestRepresentation.resource, mediaBox: postbox.mediaBox)
             }
         }
@@ -43,8 +56,8 @@ func applyMediaResourceChanges(from: Media, to: Media, postbox: Postbox, force: 
                 copyOrMoveResourceData(from: fromVideoThumbnail.resource, to: toVideoThumbnail.resource, mediaBox: postbox.mediaBox)
             }
         }
-        let videoFirstFrameFromPath = postbox.mediaBox.cachedRepresentationCompletePath(fromFile.resource.id, keepDuration: .general, representationId: "first-frame")
-        let videoFirstFrameToPath = postbox.mediaBox.cachedRepresentationCompletePath(toFile.resource.id, keepDuration: .general, representationId: "first-frame")
+        let videoFirstFrameFromPath = postbox.mediaBox.cachedRepresentationStoragePath(fromFile.resource.id, keepDuration: .general, representationId: "first-frame")
+        let videoFirstFrameToPath = postbox.mediaBox.cachedRepresentationStoragePath(toFile.resource.id, keepDuration: .general, representationId: "first-frame")
         if FileManager.default.fileExists(atPath: videoFirstFrameFromPath) {
             let _ = try? FileManager.default.copyItem(atPath: videoFirstFrameFromPath, toPath: videoFirstFrameToPath)
         }
@@ -430,7 +443,20 @@ func applyUpdateMessage(postbox: Postbox, stateManager: AccountStateManager, mes
                 }
             }
             
-            let updatedMessageValue = StoreMessage(id: updatedId, customStableId: nil, globallyUniqueId: currentMessage.globallyUniqueId, groupingKey: currentMessage.groupingKey, threadId: currentMessage.threadId, timestamp: updatedTimestamp ?? currentMessage.timestamp, flags: [], tags: tags, globalTags: globalTags, localTags: currentMessage.localTags, forwardInfo: forwardInfo, authorId: currentMessage.author?.id, text: text, attributes: attributes, media: media)
+            // With the chat's history behind the send, the copy keeps its place, delivered, and takes its Cloud id once
+            // the messages before it are stored (the no-hidden-gap design's R6, `applyDeferredCloudIds`).
+            var storedId = updatedId
+            var localTags = currentMessage.localTags
+            if currentMessage.id.namespace == Namespaces.Message.Local && updatedId.namespace == Namespaces.Message.Cloud {
+                let ptsBefore = sentMessagePtsBefore(result, cloudId: updatedId.id)
+                if !sentMessageCloudIdIsInPlace(transaction: transaction, peerId: updatedId.peerId, cloudId: updatedId.id, ptsBefore: ptsBefore) {
+                    attributes.append(DeferredCloudIdMessageAttribute(id: updatedId.id, pts: ptsBefore))
+                    localTags.insert(.DeferredCloudId)
+                    storedId = currentMessage.id
+                }
+            }
+
+            let updatedMessageValue = StoreMessage(id: storedId, customStableId: nil, globallyUniqueId: currentMessage.globallyUniqueId, groupingKey: currentMessage.groupingKey, threadId: currentMessage.threadId, timestamp: updatedTimestamp ?? currentMessage.timestamp, flags: [], tags: tags, globalTags: globalTags, localTags: localTags, forwardInfo: forwardInfo, authorId: currentMessage.author?.id, text: text, attributes: attributes, media: media)
             updatedMessage = updatedMessageValue
             
             return .update(updatedMessageValue)
@@ -581,7 +607,15 @@ func applyUpdateGroupMessages(postbox: Postbox, stateManager: AccountStateManage
         }
         
         var bubbleUpEmojiOrStickersets: [ItemCollectionId] = []
-        
+
+        // The album is answered as one: its messages are next in order once the first of them is (R6, below).
+        let albumPtsBefore = mapping.compactMap { _, _, updatedMessage -> Int32? in
+            guard case let .Id(id) = updatedMessage.id else {
+                return nil
+            }
+            return sentMessagePtsBefore(result, cloudId: id.id)
+        }.min()
+
         if let (message, _, updatedMessage) = mapping.first {
             for attribute in message.attributes {
                 if let attribute = attribute as? OutgoingQuickReplyMessageAttribute {
@@ -660,7 +694,18 @@ func applyUpdateGroupMessages(postbox: Postbox, stateManager: AccountStateManage
                 
                 let (tags, globalTags) = tagsForStoreMessage(incoming: currentMessage.flags.contains(.Incoming), attributes: attributes, media: media, textEntities: entitiesAttribute?.entities, isPinned: currentMessage.tags.contains(.pinned))
                 
-                return .update(StoreMessage(id: updatedId, customStableId: nil, globallyUniqueId: nil, groupingKey: currentMessage.groupingKey, threadId: currentMessage.threadId, timestamp: updatedMessage.timestamp, flags: [], tags: tags, globalTags: globalTags, localTags: currentMessage.localTags, forwardInfo: storeForwardInfo, authorId: currentMessage.author?.id, text: text, attributes: attributes, media: media))
+                // With the chat's history behind the send, the copy keeps its place, delivered, and takes its Cloud id
+                // once the messages before it are stored (the no-hidden-gap design's R6, `applyDeferredCloudIds`).
+                var storedId = updatedId
+                var storedAttributes = attributes
+                var localTags = currentMessage.localTags
+                if currentMessage.id.namespace == Namespaces.Message.Local && updatedId.namespace == Namespaces.Message.Cloud && !sentMessageCloudIdIsInPlace(transaction: transaction, peerId: updatedId.peerId, cloudId: updatedId.id, ptsBefore: albumPtsBefore) {
+                    storedAttributes.append(DeferredCloudIdMessageAttribute(id: updatedId.id, pts: albumPtsBefore))
+                    localTags.insert(.DeferredCloudId)
+                    storedId = currentMessage.id
+                }
+
+                return .update(StoreMessage(id: storedId, customStableId: nil, globallyUniqueId: nil, groupingKey: currentMessage.groupingKey, threadId: currentMessage.threadId, timestamp: updatedMessage.timestamp, flags: [], tags: tags, globalTags: globalTags, localTags: localTags, forwardInfo: storeForwardInfo, authorId: currentMessage.author?.id, text: text, attributes: storedAttributes, media: media))
             })
         }
         

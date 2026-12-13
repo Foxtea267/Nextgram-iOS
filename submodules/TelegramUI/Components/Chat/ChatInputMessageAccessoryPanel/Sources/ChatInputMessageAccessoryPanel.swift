@@ -1,4 +1,6 @@
 import Foundation
+import NagramSensitiveMedia // MARK: NAGRAM
+import NagramSettingsSignal // MARK: NAGRAM
 import UIKit
 import TelegramPresentationData
 import ChatInputAccessoryPanel
@@ -33,9 +35,12 @@ private func generateCloseIcon() -> UIImage {
     })!.withRenderingMode(.alwaysTemplate)
 }
 
-private func textStringForForwardedMessage(_ message: EngineMessage, strings: PresentationStrings, dateTimeFormat: PresentationDateTimeFormat) -> (text: NSAttributedString, entities: [MessageTextEntity], isMedia: Bool) {
+private func textStringForForwardedMessage(_ message: EngineMessage, strings: PresentationStrings, dateTimeFormat: PresentationDateTimeFormat, hideCaptions: Bool) -> (text: NSAttributedString, entities: [MessageTextEntity], isMedia: Bool) {
     if let richText = message.richText {
         return (richText.instantPage.previewAttributedText(strings: strings, dateTimeFormat: dateTimeFormat, associatedMedia: { message.associatedMedia[$0].map(EngineMedia.init) }), [], false)
+    }
+    if !hideCaptions, !message.text.isEmpty, message.media.contains(where: { $0 is TelegramMediaImage || $0 is TelegramMediaFile }) {
+        return (NSAttributedString(string: message.text), message._asMessage().textEntitiesAttribute?.entities ?? [], false)
     }
     for media in message.media {
         switch media {
@@ -272,8 +277,12 @@ public final class ChatInputMessageAccessoryPanel: Component {
         private let longPressGestureRecognizer: UILongPressGestureRecognizer
         
         private let lineView: UIImageView
+        // MARK: NAGRAM
+        private let sensitiveMedia = NagramSensitiveMediaLayerBinding()
+        private let sensitiveVideoPoster = NagramSensitiveMediaVideoPoster()
         private let imageNode: TransformImageNode
         private var previousMediaReference: AnyMediaReference?
+        private var previousMediaSpoiler = false // MARK: NAGRAM
         private let titleNode: CompositeTextNode
         private let text = ComponentView<Empty>()
         private let tintText = ComponentView<Empty>()
@@ -468,12 +477,13 @@ public final class ChatInputMessageAccessoryPanel: Component {
             if self.component == nil || self.component.flatMap(messageIdsFromComponent) != messageIds {
                 self.contentDisposable?.dispose()
                 if !messageIds.isEmpty {
-                    self.contentDisposable = (component.context.engine.data.subscribe(
+                    let messages = component.context.engine.data.subscribe(
                         EngineDataList(messageIds.map { id in
                             return TelegramEngine.EngineData.Item.Messages.Message(id: id)
                         })
                     )
-                    |> deliverOnMainQueue).startStrict(next: { [weak self] messages in
+                    self.contentDisposable = (combineLatest(messages, nagramAutoShowMaskedContentSignal()) // MARK: NAGRAM
+                    |> deliverOnMainQueue).startStrict(next: { [weak self] messages, _ in
                         guard let self else {
                             return
                         }
@@ -573,7 +583,7 @@ public final class ChatInputMessageAccessoryPanel: Component {
                 if thumbnailDimensions == nil {
                     thumbnailMediaReference = nil
                 }
-                thumbnailHasSpoiler = message.attributes.contains(where: { $0 is MediaSpoilerMessageAttribute })
+                thumbnailHasSpoiler = component.context.shouldConcealMediaSpoiler(message) // MARK: NAGRAM
                 thumbnailPeerId = message.id.peerId
                 if thumbnailMediaReference?.concrete(TelegramMediaImage.self) != nil {
                     isPhoto = true
@@ -755,7 +765,7 @@ public final class ChatInputMessageAccessoryPanel: Component {
                 
                 if self.messages.count == 1 {
                     title = environment.strings.Conversation_ForwardOptions_ForwardTitleSingle
-                    let (string, entities, _) = textStringForForwardedMessage(messages[0], strings: environment.strings, dateTimeFormat: environment.dateTimeFormat)
+                    let (string, entities, _) = textStringForForwardedMessage(messages[0], strings: environment.strings, dateTimeFormat: environment.dateTimeFormat, hideCaptions: forward.forwardOptionsState?.hideCaptions == true)
                     
                     text = NSMutableAttributedString(attributedString: NSAttributedString(string: "\(authors): ", font: Font.regular(14.0), textColor: secondaryTextColor))
                     
@@ -975,18 +985,24 @@ public final class ChatInputMessageAccessoryPanel: Component {
             } else if (thumbnailMediaReference != nil) != (self.previousMediaReference != nil) {
                 mediaUpdated = true
             }
+            mediaUpdated = mediaUpdated || thumbnailHasSpoiler != self.previousMediaSpoiler // MARK: NAGRAM
+            self.previousMediaSpoiler = thumbnailHasSpoiler
             self.previousMediaReference = thumbnailMediaReference
             
             let imageSize = CGSize(width: 35.0, height: 35.0)
             var imageTextInset: CGFloat = 0.0
             if let thumbnailMediaReference, let thumbnailDimensions, let thumbnailPeerId {
                 if mediaUpdated {
+                    // MARK: NAGRAM — A cached clean result for the next item can immediately remove the previous cover.
+                    if self.sensitiveMedia.isCovered {
+                        self.imageNode.reset()
+                    }
                     var updateImageSignal: Signal<(TransformImageArguments) -> DrawingContext?, NoError>?
                     if let imageReference = thumbnailMediaReference.concrete(TelegramMediaImage.self) {
                         updateImageSignal = chatMessagePhotoThumbnail(account: component.context.account, userLocation: .peer(thumbnailPeerId), photoReference: imageReference, blurred: thumbnailHasSpoiler)
                     } else if let fileReference = thumbnailMediaReference.concrete(TelegramMediaFile.self) {
                         if fileReference.media.isVideo {
-                            updateImageSignal = chatMessageVideoThumbnail(account: component.context.account, userLocation: .peer(thumbnailPeerId), fileReference: fileReference, blurred: thumbnailHasSpoiler)
+                            updateImageSignal = chatMessageVideoThumbnail(account: component.context.account, userLocation: .peer(thumbnailPeerId), fileReference: fileReference, blurred: thumbnailHasSpoiler, generatedFrameChanged: self.sensitiveVideoPoster.observe(fileReference.media)) // MARK: NAGRAM
                         } else if let iconImageRepresentation = smallestImageRepresentation(fileReference.media.previewRepresentations) {
                             updateImageSignal = chatWebpageSnippetFile(account: component.context.account, userLocation: .peer(thumbnailPeerId), mediaReference: fileReference.abstract, representation: iconImageRepresentation)
                         }
@@ -1014,6 +1030,17 @@ public final class ChatInputMessageAccessoryPanel: Component {
             }
             let imageFrame = CGRect(origin: CGPoint(x: lineFrame.maxX + 7.0, y: lineFrame.minY + floor((lineFrame.height - imageSize.height) * 0.5)), size: imageSize)
             transition.setFrame(view: self.imageNode.view, frame: imageFrame)
+            // MARK: NAGRAM
+            self.sensitiveMedia.cornerRadius = isRoundThumbnail ? imageSize.width * 0.5 : 2.0
+            let analysisMedia = thumbnailMediaReference.map { EngineMedia($0.media) }
+            let analysisDisplay: NagramSensitiveMediaDisplay
+            if case let .file(file)? = analysisMedia, file.isVideo {
+                analysisDisplay = .videoPoster(self.sensitiveVideoPoster)
+            } else {
+                analysisDisplay = .messageThumbnail(analysisMedia)
+            }
+            self.sensitiveMedia.update(context: component.context, peerId: component.chatPeerId ?? self.messages.first?.id.peerId, media: analysisMedia, host: self.imageNode.layer, display: analysisDisplay, allowsPersistentCache: self.messages.first?.allowsSensitiveMediaDiskCache ?? false)
+            self.sensitiveMedia.layout(in: self.imageNode.bounds)
             
             let textInsets = UIEdgeInsets(top: 10.0, left: 8.0 + imageTextInset, bottom: 0.0, right: 44.0)
             
@@ -1022,6 +1049,7 @@ public final class ChatInputMessageAccessoryPanel: Component {
             
             let textRenderInsets = UIEdgeInsets(top: 2.0, left: 2.0, bottom: 2.0, right: 2.0)
             let textContainerWidth = availableSize.width - lineFrame.maxX - textInsets.left - textInsets.right
+            textString = nagramRevealingSpoilers(textString) // MARK: NAGRAM
             let textSize = self.text.update(
                 transition: .immediate,
                 component: AnyComponent(MultilineTextWithEntitiesComponent(

@@ -12,6 +12,7 @@ import RadialStatusNode
 import TelegramStringFormatting
 import UniversalMediaPlayer
 import ListMessageItem
+import NagramSensitiveMedia // MARK: NAGRAM
 import ChatMessageInteractiveMediaBadge
 import GridMessageSelectionNode
 
@@ -46,6 +47,8 @@ private final class VisualMediaItemNode: ASDisplayNode {
     
     private let containerNode: ContextControllerSourceNode
     private let imageNode: TransformImageNode
+    private let sensitiveMedia = NagramSensitiveMediaLayerBinding(belowHostControls: true) // MARK: NAGRAM
+    private let sensitiveVideoPoster = NagramSensitiveMediaVideoPoster() // MARK: NAGRAM
     private var statusNode: RadialStatusNode
     private let mediaBadgeNode: ChatMessageInteractiveMediaBadge
     private var selectionNode: GridMessageSelectionNode?
@@ -198,11 +201,12 @@ private final class VisualMediaItemNode: ASDisplayNode {
         }
         
         if let media = media, (self.item?.1 == nil || !media.isEqual(to: self.item!.1!)), let message = item.message {
+            let hasSpoiler = message.attributes.contains(where: { $0 is MediaSpoilerMessageAttribute })
             var mediaDimensions: CGSize?
             if let image = media as? TelegramMediaImage, let largestSize = largestImageRepresentation(image.representations)?.dimensions {
                 mediaDimensions = largestSize.cgSize
                
-                self.imageNode.setSignal(mediaGridMessagePhoto(account: context.account, userLocation: .peer(message.id.peerId), photoReference: .message(message: MessageReference(message), media: image), fullRepresentationSize: CGSize(width: 300.0, height: 300.0), synchronousLoad: synchronousLoad), attemptSynchronously: synchronousLoad, dispatchOnDisplayLink: true)
+                self.imageNode.setSignal(mediaGridMessagePhoto(account: context.account, userLocation: .peer(message.id.peerId), photoReference: .message(message: MessageReference(message), media: image), fullRepresentationSize: CGSize(width: 300.0, height: 300.0), blurred: hasSpoiler, synchronousLoad: synchronousLoad), attemptSynchronously: synchronousLoad, dispatchOnDisplayLink: true)
                 
                 self.fetchStatusDisposable.set(nil)
                 self.statusNode.transitionToState(.none, completion: { [weak self] in
@@ -212,7 +216,7 @@ private final class VisualMediaItemNode: ASDisplayNode {
                 self.resourceStatus = nil
             } else if let file = media as? TelegramMediaFile, file.isVideo {
                 mediaDimensions = file.dimensions?.cgSize
-                self.imageNode.setSignal(mediaGridMessageVideo(postbox: context.account.postbox, userLocation: .peer(message.id.peerId), videoReference: .message(message: MessageReference(message), media: file), synchronousLoad: synchronousLoad, autoFetchFullSizeThumbnail: true), attemptSynchronously: synchronousLoad)
+                self.imageNode.setSignal(mediaGridMessageVideo(postbox: context.account.postbox, userLocation: .peer(message.id.peerId), videoReference: .message(message: MessageReference(message), media: file), synchronousLoad: synchronousLoad, autoFetchFullSizeThumbnail: true, blurred: hasSpoiler, generatedFrameChanged: self.sensitiveVideoPoster.observe(file)), attemptSynchronously: synchronousLoad) // MARK: NAGRAM
                 
                 self.mediaBadgeNode.isHidden = file.isAnimated
                 
@@ -302,6 +306,11 @@ private final class VisualMediaItemNode: ASDisplayNode {
         }
         
         let imageFrame = CGRect(origin: CGPoint(), size: size)
+        // MARK: NAGRAM
+        let previewMedia = media.map(EngineMedia.init)
+        let previewMessage = item.message.map { EngineMessage($0) }
+        self.sensitiveMedia.update(context: self.context, peerId: previewMessage?.id.peerId, surface: previewMessage?.sensitiveMediaSurface(forPreview: previewMedia) ?? .chat, media: previewMedia, host: self.imageNode.layer, display: .mediaGridThumbnail(previewMedia, width: 300, videoPoster: self.sensitiveVideoPoster), allowsPersistentCache: previewMessage?.allowsSensitiveMediaDiskCache ?? false)
+        self.sensitiveMedia.layout(in: imageFrame)
         
         if let (item, media, _, mediaDimensions) = self.item {
             self.item = (item, media, size, mediaDimensions)
@@ -368,6 +377,7 @@ private final class VisualMediaItemNode: ASDisplayNode {
     }
     
     func transitionNode() -> (ASDisplayNode, CGRect, () -> (UIView?, UIView?))? {
+        guard !self.sensitiveMedia.isCovered else { return nil } // MARK: NAGRAM
         let imageNode = self.imageNode
         return (self.imageNode, self.imageNode.bounds, { [weak self, weak imageNode] in
             var statusNodeHidden = false
